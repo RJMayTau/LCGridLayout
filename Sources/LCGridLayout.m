@@ -14,7 +14,22 @@ static NSString *const LGNames = @"LCGridLayout.showNames";
 static NSString *const LGNative = @"LCGridLayout.nativeList";
 static NSString *const LGCompactTop = @"LCGridLayout.compactTop";
 static NSString *const LGOrder = @"LCGridLayout.order";
+static NSString *const LGSortMode = @"LCGridLayout.sortMode";
 static CFTimeInterval LGStartTime;
+
+// Sort modes: custom (manual drag order in LGOrder), name, addedDesc, addedAsc.
+// Anything unknown falls back to custom, which is also the pre-existing
+// behaviour, so upgrades keep the order the user already dragged into place.
+static NSString *LGCurrentSortMode(void) {
+    NSString *mode = [NSUserDefaults.standardUserDefaults stringForKey:LGSortMode];
+    if ([mode isEqualToString:@"name"] ||
+        [mode isEqualToString:@"addedDesc"] ||
+        [mode isEqualToString:@"addedAsc"]) return mode;
+    return @"custom";
+}
+static BOOL LGIsCustomSort(void) {
+    return [LGCurrentSortMode() isEqualToString:@"custom"];
+}
 
 static id LGGet(id object, NSString *selector) {
     SEL sel = NSSelectorFromString(selector);
@@ -117,6 +132,7 @@ static NSUserDefaults *LGAppGroupDefaults(void) {
 @property(nonatomic, copy) NSString *name;
 @property(nonatomic, copy) NSString *folder;
 @property(nonatomic, copy) NSString *bundleId;
+@property(nonatomic, strong) NSDate *addedDate;
 @property(nonatomic) BOOL locked;
 @property(nonatomic) BOOL shared;
 @property(nonatomic) BOOL hidden;
@@ -166,6 +182,10 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
             entry.locked = [meta[@"isLocked"] boolValue];
             entry.name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: entry.folder.stringByDeletingPathExtension;
             if (![entry.name isKindOfClass:NSString.class]) entry.name = entry.folder;
+            // .app folder creation time is the closest on-disk proxy for when
+            // the app was added; modification time moves on re-sign/update.
+            NSDictionary *attrs = [fm attributesOfItemAtPath:url.path error:nil];
+            entry.addedDate = attrs[NSFileCreationDate] ?: attrs[NSFileModificationDate];
             [result addObject:entry];
         }
     }
@@ -181,8 +201,26 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
     for (NSString *folder in savedOrder) {
         if ([folder isKindOfClass:NSString.class]) rank[folder] = @(rank.count);
     }
+    NSString *sortMode = LGCurrentSortMode();
     [result sortUsingComparator:^NSComparisonResult(LGEntry *a, LGEntry *b) {
         if (a.hidden != b.hidden) return a.hidden ? NSOrderedDescending : NSOrderedAscending;
+        if ([sortMode isEqualToString:@"name"]) {
+            NSComparisonResult byName = [a.name localizedStandardCompare:b.name];
+            if (byName != NSOrderedSame) return byName;
+            return [a.folder localizedStandardCompare:b.folder];
+        }
+        if ([sortMode isEqualToString:@"addedDesc"] || [sortMode isEqualToString:@"addedAsc"]) {
+            NSDate *dateA = a.addedDate ?: NSDate.distantPast;
+            NSDate *dateB = b.addedDate ?: NSDate.distantPast;
+            NSComparisonResult byDate = [dateA compare:dateB];
+            if (byDate != NSOrderedSame) {
+                if ([sortMode isEqualToString:@"addedDesc"]) {
+                    return byDate == NSOrderedAscending ? NSOrderedDescending : NSOrderedAscending;
+                }
+                return byDate;
+            }
+            return [a.name localizedStandardCompare:b.name];
+        }
         NSNumber *rankA = rank[a.folder], *rankB = rank[b.folder];
         if (rankA && rankB) return rankA.integerValue < rankB.integerValue ? NSOrderedAscending : NSOrderedDescending;
         if (rankA) return NSOrderedAscending;
@@ -928,6 +966,9 @@ LGLog([NSString stringWithFormat:
             CGFloat dx = point.x - self.pressStart.x;
             CGFloat dy = point.y - self.pressStart.y;
             if (!self.moved && sqrt(dx * dx + dy * dy) > 6) {
+                // Dragging only makes sense in custom mode and outside search;
+                // otherwise leave the pending hide/uninstall menu alone.
+                if (!LGIsCustomSort() || self.search.text.length) return;
                 self.moved = YES;
                 self.menuToken++;  // cancels the pending menu
                 self.draggingCell = YES;
@@ -1086,7 +1127,17 @@ LGLog([NSString stringWithFormat:
 #pragma mark - Reordering
 
 - (void)saveOrder {
-    NSArray<NSString *> *folders = [self.filtered valueForKey:@"folder"];
+    // Never overwrite the manual order from a name/date mode or a search
+    // result: self.filtered is not the full custom order in either case.
+    if (!LGIsCustomSort() || self.search.text.length) return;
+    NSMutableArray<NSString *> *folders = [[self.filtered valueForKey:@"folder"] mutableCopy];
+    // Apps not currently shown (hidden ones) keep their saved place instead
+    // of being dropped from the order by a drag among the visible ones.
+    for (NSString *folder in [NSUserDefaults.standardUserDefaults arrayForKey:LGOrder]) {
+        if ([folder isKindOfClass:NSString.class] && ![folders containsObject:folder]) {
+            [folders addObject:folder];
+        }
+    }
     [[NSUserDefaults standardUserDefaults] setObject:folders forKey:LGOrder];
     // Mirror into LiveContainer's custom-sort store only when the user already
     // selected custom sorting there, so the native list never changes mode itself.
@@ -1100,10 +1151,10 @@ LGLog([NSString stringWithFormat:
     }
 }
 - (BOOL)collectionView:(UICollectionView *)collectionView canMoveItemAtIndexPath:(NSIndexPath *)indexPath {
-    return self.search.text.length == 0;
+    return self.search.text.length == 0 && LGIsCustomSort();
 }
 - (void)collectionView:(UICollectionView *)collectionView moveItemAtIndexPath:(NSIndexPath *)sourceIndexPath toIndexPath:(NSIndexPath *)destinationIndexPath {
-    if (self.search.text.length) return;
+    if (self.search.text.length || !LGIsCustomSort()) return;
     NSMutableArray<LGEntry *> *items = [self.filtered mutableCopy];
     if ((NSUInteger)sourceIndexPath.item >= items.count) return;
     LGEntry *entry = items[sourceIndexPath.item];
@@ -1178,6 +1229,22 @@ LGLog([NSString stringWithFormat:
         [self.collection.collectionViewLayout invalidateLayout];
         [self.collection reloadData];
     }]];
+    NSString *sortMode = LGCurrentSortMode();
+    NSArray<NSArray<NSString *> *> *sortOptions = @[
+        @[@"custom", @"排序：自定义拖动"],
+        @[@"name", @"排序：名称 A 到 Z"],
+        @[@"addedDesc", @"排序：添加时间 新到旧"],
+        @[@"addedAsc", @"排序：添加时间 旧到新"],
+    ];
+    for (NSArray<NSString *> *option in sortOptions) {
+        NSString *mode = option[0];
+        NSString *title = [mode isEqualToString:sortMode]
+            ? [NSString stringWithFormat:@"✓ %@", option[1]] : option[1];
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [NSUserDefaults.standardUserDefaults setObject:mode forKey:LGSortMode];
+            [self refresh];
+        }]];
+    }
     if ([NSFileManager.defaultManager fileExistsAtPath:LGLogPath()]) {
         [sheet addAction:[UIAlertAction actionWithTitle:@"导出调试日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             // Wait for the action sheet to finish dismissing before presenting the share sheet.
@@ -1350,7 +1417,7 @@ __attribute__((constructor)) static void LGInitialize(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             LGOverlays = [NSHashTable weakObjectsHashTable];
             LGStartTime = CFAbsoluteTimeGetCurrent();
-            [NSUserDefaults.standardUserDefaults registerDefaults:@{LGColumns:@4, LGNames:@YES, LGNative:@NO, LGCompactTop:@YES}];
+            [NSUserDefaults.standardUserDefaults registerDefaults:@{LGColumns:@4, LGNames:@YES, LGNative:@NO, LGCompactTop:@YES, LGSortMode:@"custom"}];
             LGLog([NSString stringWithFormat:@"Host gate passed: LiveContainer %@ (>= 3.8.0); %@ loaded; no method hooks installed", LGDetectedVersion ?: @"?", LGLoadedName()]);
             // Public UI containment and a low-frequency foreground discovery timer.
             // No swizzling, substrate hooks, key window replacement or gesture hooks.

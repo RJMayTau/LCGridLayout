@@ -1,6 +1,6 @@
-LCGridLayout v24.1（YikeShu19 修复版）
+LCGridLayout v24.2-jia（Jia 版，基于 YikeShu19 v24.1）
 
-基于 Kan9e/LCGridLayout 原版 v24 修改的 LiveContainer 宿主侧 UI 插件。在保留原版桌面式图标网格功能的基础上，修复了宫格模式下应用启动异常及多任务悬浮控制缺失的问题。
+基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，其余功能保持 v24.1 不变。
 
 项目地址：YikeShu19/LCGridLayout
 下载：Releases
@@ -21,7 +21,8 @@ LCGridLayout v24.1（YikeShu19 修复版）
 * 加锁应用显示锁标，点按后仍由 LiveContainer 弹原生解锁
 * 自定义背景：从系统相册选图（PHPicker，不需要相册权限），最长边压到 2200px 的 JPEG 存在插件自己的目录，重启保留，可随时移除
 * 顶部“恢复原生”（带回退图标）一键回到原生列表
-* “网格设置”里可切换列数、名称显隐、顶部间距（紧凑 / 宽松）、更换或移除背景、导出调试日志
+* “网格设置”里可切换列数、名称显隐、排序方式、顶部间距（紧凑 / 宽松）、更换或移除背景、导出调试日志
+* 排序方式四档：自定义拖动、名称 A 到 Z、添加时间新到旧、添加时间旧到新；只有自定义档允许长按拖动，其他档不会覆盖已拖好的自定义顺序，切回自定义仍在。添加时间按 .app 文件夹创建时间（无则修改时间）
 * 图标点击通过 LiveContainer 的启动逻辑处理，加锁、JIT、容器选择等功能仍由 LiveContainer 原生逻辑负责
 
 v24.1 修复内容
@@ -45,7 +46,7 @@ v24.1 修复内容
 
 安装（摘要）
 
-1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.1-yikeshu19.dylib
+1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.2-jia.dylib
 2. 点击 Tweaks 页的签名按钮，使用当前证书重签
 3. Settings 底部连续点击版本号 5 次 → Developer Settings → 打开 Load Tweaks to LiveContainer Itself
 4. 完全退出 LiveContainer，重新打开
@@ -123,7 +124,7 @@ Host gate passed: LiveContainer 3.8.11 (>= 3.8.0); LCGridLayout_v10.dylib loaded
 * ad hoc 签名无效，必须在 LiveContainer 内使用当前证书重签
 * iPad / 横屏下 4–5 列可能明显留白（单元格宽度按屏宽均分）
 * builtinSideStore 这类虚拟应用没有 .app 文件夹，不会出现在网格
-* 网格按名称排序，不复用原生列表的自定义排序
+* 自定义档不复用原生列表已有的自定义排序（首次需在网格里拖一遍）；名称 / 添加时间档为自动排序，不可拖动
 * 自定义背景固定叠加 35% 黑色遮罩，暂不提供透明度调节
 * 隐藏 / 卸载是直接修改文件，LiveContainer 的内存模型不会立刻更新；操作后建议完全退出并重新打开一次
 * 卸载不会清理钥匙串里的旧条目（原生卸载会清理，但插件无法调用对应的 Swift 接口）
@@ -133,6 +134,7 @@ Host gate passed: LiveContainer 3.8.11 (>= 3.8.0); LCGridLayout_v10.dylib loaded
 
 变更记录
 
+* v24.2-jia：网格设置增加排序模式菜单（自定义拖动 / 名称 A 到 Z / 添加时间新到旧 / 添加时间旧到新）；非自定义档禁用拖动且不覆盖自定义顺序；搜索状态下同样不写顺序；拖动保存时保留未显示的隐藏应用在自定义顺序中的位置。
 * v24.1-yikeshu19：基于原版 v24 修改；修复宫格点击应用后错误启动其他 App 的问题；恢复 LiveContainer 原生多任务启动逻辑及最小化、全屏、关闭等悬浮控制；调整两种布局下的悬浮按钮操作。
 * v23–v24：识别宿主的原生搜索框，并将输入同步到网格筛选。
 * v20–v22：隐藏应用静默生效，调整长按菜单位置，修复解锁后无法启动的问题。
