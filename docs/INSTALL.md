@@ -2,11 +2,11 @@ LCGridLayout 安装与使用
 
 适用：LiveContainer 3.8.0 及以上（包括 3.8.2、3.8.11 Nightly 等版本），适用于 JIT-Less / 侧载环境，与是否越狱无关。
 
-当前版本：v24.3-jia（Jia 版，基于 YikeShu19 v24.1）
+当前版本：v24.4-jia（Jia 版，基于 YikeShu19 v24.1）
 
 下载：GitHub Releases
 
-文件名：LCGridLayout_v24.3-jia.dylib
+文件名：LCGridLayout_v24.4-jia.dylib
 
 SHA-256：
 
@@ -25,7 +25,7 @@ SHA-256：
 
 LiveContainer → Tweaks 标签 → 停在全局根目录（不要进入某个应用专用子文件夹）→ 右上角 Import Tweak → 选择：
 
-LCGridLayout_v24.3-jia.dylib
+LCGridLayout_v24.4-jia.dylib
 
 导入前先删除设备上旧的 LCGridLayout* 文件，避免多个版本同时加载。
 

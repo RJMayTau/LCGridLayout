@@ -17,14 +17,17 @@ static NSString *const LGOrder = @"LCGridLayout.order";
 static NSString *const LGSortMode = @"LCGridLayout.sortMode";
 static CFTimeInterval LGStartTime;
 
-// Sort modes: custom (manual drag order in LGOrder), name, addedDesc, addedAsc.
+// Sort modes: custom (manual drag order in LGOrder), name, nameDesc,
+// addedDesc, addedAsc, lastLaunched.
 // Anything unknown falls back to custom, which is also the pre-existing
 // behaviour, so upgrades keep the order the user already dragged into place.
 static NSString *LGCurrentSortMode(void) {
     NSString *mode = [NSUserDefaults.standardUserDefaults stringForKey:LGSortMode];
     if ([mode isEqualToString:@"name"] ||
+        [mode isEqualToString:@"nameDesc"] ||
         [mode isEqualToString:@"addedDesc"] ||
-        [mode isEqualToString:@"addedAsc"]) return mode;
+        [mode isEqualToString:@"addedAsc"] ||
+        [mode isEqualToString:@"lastLaunched"]) return mode;
     return @"custom";
 }
 static BOOL LGIsCustomSort(void) {
@@ -133,6 +136,7 @@ static NSUserDefaults *LGAppGroupDefaults(void) {
 @property(nonatomic, copy) NSString *folder;
 @property(nonatomic, copy) NSString *bundleId;
 @property(nonatomic, strong) NSDate *addedDate;
+@property(nonatomic, strong) NSDate *lastLaunchedDate;
 @property(nonatomic) BOOL locked;
 @property(nonatomic) BOOL shared;
 @property(nonatomic) BOOL hidden;
@@ -187,6 +191,8 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
             // native list sorts by. Folder timestamps are only a fallback:
             // LC extracts IPAs with ARCHIVE_EXTRACT_TIME, so the .app folder
             // can carry the IPA's packaging time instead of the install time.
+            id lastLaunched = meta[@"lastLaunched"];
+            if ([lastLaunched isKindOfClass:NSDate.class]) entry.lastLaunchedDate = lastLaunched;
             id installationDate = meta[@"installationDate"];
             if ([installationDate isKindOfClass:NSDate.class]) {
                 entry.addedDate = installationDate;
@@ -212,10 +218,29 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
     NSString *sortMode = LGCurrentSortMode();
     [result sortUsingComparator:^NSComparisonResult(LGEntry *a, LGEntry *b) {
         if (a.hidden != b.hidden) return a.hidden ? NSOrderedDescending : NSOrderedAscending;
-        if ([sortMode isEqualToString:@"name"]) {
+        if ([sortMode isEqualToString:@"name"] || [sortMode isEqualToString:@"nameDesc"]) {
             NSComparisonResult byName = [a.name localizedStandardCompare:b.name];
-            if (byName != NSOrderedSame) return byName;
+            if (byName != NSOrderedSame) {
+                if ([sortMode isEqualToString:@"nameDesc"]) {
+                    return byName == NSOrderedAscending ? NSOrderedDescending : NSOrderedAscending;
+                }
+                return byName;
+            }
             return [a.folder localizedStandardCompare:b.folder];
+        }
+        if ([sortMode isEqualToString:@"lastLaunched"]) {
+            // Same source as the native list: LCAppInfo.plist lastLaunched.
+            // Never-launched apps go after launched ones, by name.
+            if ((a.lastLaunchedDate == nil) != (b.lastLaunchedDate == nil)) {
+                return a.lastLaunchedDate ? NSOrderedAscending : NSOrderedDescending;
+            }
+            if (a.lastLaunchedDate && b.lastLaunchedDate) {
+                NSComparisonResult byDate = [a.lastLaunchedDate compare:b.lastLaunchedDate];
+                if (byDate != NSOrderedSame) {
+                    return byDate == NSOrderedAscending ? NSOrderedDescending : NSOrderedAscending;
+                }
+            }
+            return [a.name localizedStandardCompare:b.name];
         }
         if ([sortMode isEqualToString:@"addedDesc"] || [sortMode isEqualToString:@"addedAsc"]) {
             NSDate *dateA = a.addedDate ?: NSDate.distantPast;
@@ -1241,8 +1266,10 @@ LGLog([NSString stringWithFormat:
     NSArray<NSArray<NSString *> *> *sortOptions = @[
         @[@"custom", @"排序：自定义拖动"],
         @[@"name", @"排序：名称 A 到 Z"],
+        @[@"nameDesc", @"排序：名称 Z 到 A"],
         @[@"addedDesc", @"排序：添加时间 新到旧"],
         @[@"addedAsc", @"排序：添加时间 旧到新"],
+        @[@"lastLaunched", @"排序：最近使用"],
     ];
     for (NSArray<NSString *> *option in sortOptions) {
         NSString *mode = option[0];
