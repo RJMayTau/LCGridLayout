@@ -182,10 +182,18 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
             entry.locked = [meta[@"isLocked"] boolValue];
             entry.name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: entry.folder.stringByDeletingPathExtension;
             if (![entry.name isKindOfClass:NSString.class]) entry.name = entry.folder;
-            // .app folder creation time is the closest on-disk proxy for when
-            // the app was added; modification time moves on re-sign/update.
-            NSDictionary *attrs = [fm attributesOfItemAtPath:url.path error:nil];
-            entry.addedDate = attrs[NSFileCreationDate] ?: attrs[NSFileModificationDate];
+            // LiveContainer stamps installationDate into LCAppInfo.plist at
+            // install time; that is the authoritative added time and what the
+            // native list sorts by. Folder timestamps are only a fallback:
+            // LC extracts IPAs with ARCHIVE_EXTRACT_TIME, so the .app folder
+            // can carry the IPA's packaging time instead of the install time.
+            id installationDate = meta[@"installationDate"];
+            if ([installationDate isKindOfClass:NSDate.class]) {
+                entry.addedDate = installationDate;
+            } else {
+                NSDictionary *attrs = [fm attributesOfItemAtPath:url.path error:nil];
+                entry.addedDate = attrs[NSFileCreationDate] ?: attrs[NSFileModificationDate];
+            }
             [result addObject:entry];
         }
     }

@@ -1,6 +1,6 @@
-LCGridLayout v24.2-jia（Jia 版，基于 YikeShu19 v24.1）
+LCGridLayout v24.3-jia（Jia 版，基于 YikeShu19 v24.1）
 
-基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，其余功能保持 v24.1 不变。
+基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，v24.3-jia 修正添加时间的取值，其余功能保持 v24.1 不变。
 
 项目地址：YikeShu19/LCGridLayout
 下载：Releases
@@ -22,7 +22,7 @@ LCGridLayout v24.2-jia（Jia 版，基于 YikeShu19 v24.1）
 * 自定义背景：从系统相册选图（PHPicker，不需要相册权限），最长边压到 2200px 的 JPEG 存在插件自己的目录，重启保留，可随时移除
 * 顶部“恢复原生”（带回退图标）一键回到原生列表
 * “网格设置”里可切换列数、名称显隐、排序方式、顶部间距（紧凑 / 宽松）、更换或移除背景、导出调试日志
-* 排序方式四档：自定义拖动、名称 A 到 Z、添加时间新到旧、添加时间旧到新；只有自定义档允许长按拖动，其他档不会覆盖已拖好的自定义顺序，切回自定义仍在。添加时间按 .app 文件夹创建时间（无则修改时间）
+* 排序方式四档：自定义拖动、名称 A 到 Z、添加时间新到旧、添加时间旧到新；只有自定义档允许长按拖动，其他档不会覆盖已拖好的自定义顺序，切回自定义仍在。添加时间按 LiveContainer 写入 LCAppInfo.plist 的 installationDate（无则退回 .app 文件夹创建时间/修改时间）
 * 图标点击通过 LiveContainer 的启动逻辑处理，加锁、JIT、容器选择等功能仍由 LiveContainer 原生逻辑负责
 
 v24.1 修复内容
@@ -46,7 +46,7 @@ v24.1 修复内容
 
 安装（摘要）
 
-1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.2-jia.dylib
+1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.3-jia.dylib
 2. 点击 Tweaks 页的签名按钮，使用当前证书重签
 3. Settings 底部连续点击版本号 5 次 → Developer Settings → 打开 Load Tweaks to LiveContainer Itself
 4. 完全退出 LiveContainer，重新打开
@@ -134,6 +134,7 @@ Host gate passed: LiveContainer 3.8.11 (>= 3.8.0); LCGridLayout_v10.dylib loaded
 
 变更记录
 
+* v24.3-jia：添加时间改读 LCAppInfo.plist 的 installationDate。v24.2 用 .app 文件夹创建时间，LC 解压 IPA 时会还原 IPA 时间戳，刚装的应用会按打包时间/名称排；真机确认后修正。
 * v24.2-jia：网格设置增加排序模式菜单（自定义拖动 / 名称 A 到 Z / 添加时间新到旧 / 添加时间旧到新）；非自定义档禁用拖动且不覆盖自定义顺序；搜索状态下同样不写顺序；拖动保存时保留未显示的隐藏应用在自定义顺序中的位置。
 * v24.1-yikeshu19：基于原版 v24 修改；修复宫格点击应用后错误启动其他 App 的问题；恢复 LiveContainer 原生多任务启动逻辑及最小化、全屏、关闭等悬浮控制；调整两种布局下的悬浮按钮操作。
 * v23–v24：识别宿主的原生搜索框，并将输入同步到网格筛选。
