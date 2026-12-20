@@ -1,6 +1,6 @@
-LCGridLayout v24.4-jia（Jia 版，基于 YikeShu19 v24.1）
+LCGridLayout v24.5-jia（Jia 版，基于 YikeShu19 v24.1）
 
-基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，v24.3-jia 修正添加时间的取值，v24.4-jia 增加名称 Z 到 A 与最近使用两档，其余功能保持 v24.1 不变。
+基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，v24.3-jia 修正添加时间的取值，v24.4-jia 增加名称 Z 到 A 与最近使用两档，v24.5-jia 增加应用分类（顶部筛选条、批量归类、分类管理），其余功能保持 v24.1 不变。
 
 项目地址：YikeShu19/LCGridLayout
 下载：Releases
@@ -23,6 +23,7 @@ LCGridLayout v24.4-jia（Jia 版，基于 YikeShu19 v24.1）
 * 顶部“恢复原生”（带回退图标）一键回到原生列表
 * “网格设置”里可切换列数、名称显隐、排序方式、顶部间距（紧凑 / 宽松）、更换或移除背景、导出调试日志
 * 排序方式六档：自定义拖动、名称 A 到 Z、名称 Z 到 A、添加时间新到旧、添加时间旧到新、最近使用；只有自定义档允许长按拖动，其他档不会覆盖已拖好的自定义顺序，切回自定义仍在。添加时间按 LiveContainer 写入 LCAppInfo.plist 的 installationDate（无则退回 .app 文件夹创建时间/修改时间），最近使用按同文件的 lastLaunched（从未启动的排在已启动之后、按名称）
+* 应用分类：搜索框下方有一排可横滑的分类标签（全部 / 未分类 / 自建分类，都带数量），点一下只看这一类，冷启动保留当前分类；右上角「归类」可打开批量归类清单（可搜应用名、分类或「未分类」，一次勾选多个应用归入已有或新建分类，归完不退出、可连续分下一批）、新建分类和管理分类（改名、拖动排序、删除，删除后里面的应用变未分类）。长按单个图标也能「设置分类…」。分类只存在插件自己的 NSUserDefaults（应用文件夹 → 分类名），不改 LiveContainer 的任何 plist；搜索同时匹配应用名、分类名和 Bundle ID，分类筛选和六档排序可叠加，自定义档在单个分类里拖动排序只换这一类内部的位置，不会把它们顶到「全部」最前
 * 图标点击通过 LiveContainer 的启动逻辑处理，加锁、JIT、容器选择等功能仍由 LiveContainer 原生逻辑负责
 
 v24.1 修复内容
@@ -46,7 +47,7 @@ v24.1 修复内容
 
 安装（摘要）
 
-1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.4-jia.dylib
+1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.5-jia.dylib
 2. 点击 Tweaks 页的签名按钮，使用当前证书重签
 3. Settings 底部连续点击版本号 5 次 → Developer Settings → 打开 Load Tweaks to LiveContainer Itself
 4. 完全退出 LiveContainer，重新打开
@@ -134,6 +135,7 @@ Host gate passed: LiveContainer 3.8.11 (>= 3.8.0); LCGridLayout_v10.dylib loaded
 
 变更记录
 
+* v24.5-jia：增加应用分类。顶部横滑标签筛选（全部 / 未分类 / 自建分类带数量），「归类」里可批量勾选归类、新建分类、管理分类（改名 / 排序 / 删除），长按图标可单独设置分类；搜索扩展到分类名和 Bundle ID；分类内拖动排序按原槽位合并回全局自定义顺序。
 * v24.4-jia：排序增加名称 Z 到 A、最近使用两档（最近使用读 LCAppInfo.plist 的 lastLaunched，与原生列表同源）。
 * v24.3-jia：添加时间改读 LCAppInfo.plist 的 installationDate。v24.2 用 .app 文件夹创建时间，LC 解压 IPA 时会还原 IPA 时间戳，刚装的应用会按打包时间/名称排；真机确认后修正。
 * v24.2-jia：网格设置增加排序模式菜单（自定义拖动 / 名称 A 到 Z / 添加时间新到旧 / 添加时间旧到新）；非自定义档禁用拖动且不覆盖自定义顺序；搜索状态下同样不写顺序；拖动保存时保留未显示的隐藏应用在自定义顺序中的位置。

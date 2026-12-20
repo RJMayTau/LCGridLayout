@@ -15,6 +15,11 @@ static NSString *const LGNative = @"LCGridLayout.nativeList";
 static NSString *const LGCompactTop = @"LCGridLayout.compactTop";
 static NSString *const LGOrder = @"LCGridLayout.order";
 static NSString *const LGSortMode = @"LCGridLayout.sortMode";
+static NSString *const LGCategoryListKey = @"LCGridLayout.categories";
+static NSString *const LGCategoryAssignmentsKey = @"LCGridLayout.categoryAssignments";
+static NSString *const LGSelectedCategoryKey = @"LCGridLayout.selectedCategory";
+static NSString *const LGUncategorizedFilter = @"__LCGridLayoutUncategorized__";
+static const void *LGCategoryFilterKey = &LGCategoryFilterKey;
 static CFTimeInterval LGStartTime;
 
 // Sort modes: custom (manual drag order in LGOrder), name, nameDesc,
@@ -32,6 +37,126 @@ static NSString *LGCurrentSortMode(void) {
 }
 static BOOL LGIsCustomSort(void) {
     return [LGCurrentSortMode() isEqualToString:@"custom"];
+}
+
+#pragma mark - Categories
+
+// Categories are plugin-owned metadata in NSUserDefaults. LiveContainer's own
+// plists stay untouched: an assignment is just app-folder -> category name,
+// the same folder identity the custom order already uses.
+static NSString *LGTrimmedCategoryName(id name) {
+    if (![name isKindOfClass:NSString.class]) return @"";
+    return [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+static BOOL LGReservedCategoryName(NSString *name) {
+    return [name isEqualToString:@"全部"] || [name isEqualToString:@"未分类"];
+}
+static NSArray<NSString *> *LGCategoryNames(void) {
+    NSMutableArray<NSString *> *result = [NSMutableArray new];
+    for (id item in [NSUserDefaults.standardUserDefaults arrayForKey:LGCategoryListKey]) {
+        NSString *name = LGTrimmedCategoryName(item);
+        if (!name.length || LGReservedCategoryName(name)) continue;
+        BOOL duplicate = NO;
+        for (NSString *existing in result) {
+            if ([existing caseInsensitiveCompare:name] == NSOrderedSame) { duplicate = YES; break; }
+        }
+        if (!duplicate) [result addObject:name];
+    }
+    return result;
+}
+static void LGSaveCategoryNames(NSArray<NSString *> *names) {
+    [NSUserDefaults.standardUserDefaults setObject:names ?: @[] forKey:LGCategoryListKey];
+}
+static NSString *LGExistingCategoryName(NSString *name) {
+    NSString *trimmed = LGTrimmedCategoryName(name);
+    for (NSString *existing in LGCategoryNames()) {
+        if ([existing caseInsensitiveCompare:trimmed] == NSOrderedSame) return existing;
+    }
+    return nil;
+}
+static NSString *LGCreateCategoryNamed(NSString *rawName) {
+    NSString *name = LGTrimmedCategoryName(rawName);
+    if (!name.length || LGReservedCategoryName(name)) return nil;
+    NSString *existing = LGExistingCategoryName(name);
+    if (existing) return existing;
+    NSMutableArray<NSString *> *names = [LGCategoryNames() mutableCopy];
+    [names addObject:name];
+    LGSaveCategoryNames(names);
+    return name;
+}
+static NSMutableDictionary<NSString *, NSString *> *LGCategoryAssignmentMap(void) {
+    NSArray<NSString *> *categories = LGCategoryNames();
+    NSMutableDictionary<NSString *, NSString *> *result = [NSMutableDictionary new];
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:LGCategoryAssignmentsKey];
+    for (id folder in saved) {
+        id category = saved[folder];
+        if ([folder isKindOfClass:NSString.class] && [category isKindOfClass:NSString.class] &&
+            [categories containsObject:category]) {
+            result[folder] = category;
+        }
+    }
+    return result;
+}
+static void LGSaveCategoryAssignmentMap(NSDictionary<NSString *, NSString *> *map) {
+    [NSUserDefaults.standardUserDefaults setObject:map ?: @{} forKey:LGCategoryAssignmentsKey];
+}
+static void LGAssignCategoryToFolders(NSString *category, NSArray<NSString *> *folders) {
+    NSMutableDictionary<NSString *, NSString *> *map = LGCategoryAssignmentMap();
+    for (NSString *folder in folders) {
+        if (!folder.length) continue;
+        if (category.length) map[folder] = category;
+        else [map removeObjectForKey:folder];
+    }
+    LGSaveCategoryAssignmentMap(map);
+}
+// nil means 全部; LGUncategorizedFilter means 未分类; anything else must still
+// be a live category, otherwise a deleted category would strand the grid empty.
+static NSString *LGSelectedCategoryFilter(void) {
+    NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:LGSelectedCategoryKey];
+    if ([selected isEqualToString:LGUncategorizedFilter]) return selected;
+    if (selected.length && [LGCategoryNames() containsObject:selected]) return selected;
+    return nil;
+}
+static void LGSetSelectedCategoryFilter(NSString *filter) {
+    if (filter.length) [NSUserDefaults.standardUserDefaults setObject:filter forKey:LGSelectedCategoryKey];
+    else [NSUserDefaults.standardUserDefaults removeObjectForKey:LGSelectedCategoryKey];
+}
+static void LGPromptForCategoryName(UIViewController *presenter, NSString *title, NSString *initial,
+                                    void (^completion)(NSString *name)) {
+    if (!presenter) return;
+    if (presenter.presentedViewController) {
+        // An action sheet may still be dismissing; one retry is enough for that,
+        // and a genuinely presented controller should not be fought over.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!presenter.presentedViewController) LGPromptForCategoryName(presenter, title, initial, completion);
+        });
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+        message:@"「全部」和「未分类」是固定入口，不能用作分类名。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = initial;
+        field.placeholder = @"比如：影音";
+        field.returnKeyType = UIReturnKeyDone;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *name = LGTrimmedCategoryName(alert.textFields.firstObject.text);
+        if (!name.length || LGReservedCategoryName(name)) {
+            UIAlertController *error = [UIAlertController alertControllerWithTitle:@"这个名称不能用"
+                message:@"分类名不能为空，也不能是「全部」或「未分类」。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [error addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!presenter.presentedViewController) [presenter presentViewController:error animated:YES completion:nil];
+            });
+            return;
+        }
+        if (completion) completion(name);
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 static id LGGet(id object, NSString *selector) {
@@ -135,6 +260,7 @@ static NSUserDefaults *LGAppGroupDefaults(void) {
 @property(nonatomic, copy) NSString *name;
 @property(nonatomic, copy) NSString *folder;
 @property(nonatomic, copy) NSString *bundleId;
+@property(nonatomic, copy) NSString *category;
 @property(nonatomic, strong) NSDate *addedDate;
 @property(nonatomic, strong) NSDate *lastLaunchedDate;
 @property(nonatomic) BOOL locked;
@@ -154,6 +280,7 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
     NSURL *group = LGGet(NSClassFromString(@"LCSharedUtils"), @"appGroupPath");
     if (!group) group = [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.SideStore.SideStore"];
     if (group) [roots addObject:[group URLByAppendingPathComponent:@"LiveContainer/Applications"]];
+    NSDictionary<NSString *, NSString *> *categoryAssignments = LGCategoryAssignmentMap();
     NSMutableArray<LGEntry *> *result = [NSMutableArray new];
     NSMutableSet *seenPaths = [NSMutableSet new];
     NSMutableSet *ambiguousFolders = [NSMutableSet new];
@@ -181,6 +308,7 @@ static NSArray<LGEntry *> *LGReadApps(BOOL includeHidden) {
             entry.url = url;
             entry.folder = url.lastPathComponent;
             entry.bundleId = info[@"CFBundleIdentifier"];
+            entry.category = categoryAssignments[entry.folder];
             entry.shared = shared;
             entry.hidden = (state == LGEntryStateHidden);
             entry.locked = [meta[@"isLocked"] boolValue];
@@ -272,6 +400,350 @@ static UIImage *LGFastIcon(LGEntry *entry) {
     return nil;
 }
 
+
+#pragma mark - Batch categorization
+
+// Classifying 60+ apps one long-press at a time would be miserable, so the
+// main entry is a checklist: search, tick several apps, put them in a
+// category, then keep going without leaving the sheet.
+@interface LGBatchCategoryController : UITableViewController <UISearchResultsUpdating>
+@property(nonatomic, strong) NSArray<LGEntry *> *entries;
+@property(nonatomic, strong) NSArray<LGEntry *> *visibleEntries;
+@property(nonatomic, strong) NSMutableSet<NSString *> *selectedFolders;
+@property(nonatomic, strong) NSCache<NSString *, UIImage *> *gridIcons;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *thumbnails;
+@property(nonatomic, strong) UIBarButtonItem *selectionItem;
+@property(nonatomic, strong) UIBarButtonItem *assignItem;
+@property(nonatomic, copy) void (^onFinish)(void);
+- (instancetype)initWithEntries:(NSArray<LGEntry *> *)entries icons:(NSCache<NSString *, UIImage *> *)icons;
+@end
+
+@implementation LGBatchCategoryController
+- (instancetype)initWithEntries:(NSArray<LGEntry *> *)entries icons:(NSCache<NSString *, UIImage *> *)icons {
+    if ((self = [super initWithStyle:UITableViewStylePlain])) {
+        // Name order here regardless of the grid's sort mode: this list is for
+        // finding apps, and a stable A-Z is what scanning wants.
+        _entries = [entries sortedArrayUsingComparator:^NSComparisonResult(LGEntry *a, LGEntry *b) {
+            NSComparisonResult byName = [a.name localizedStandardCompare:b.name];
+            return byName != NSOrderedSame ? byName : [a.folder localizedStandardCompare:b.folder];
+        }];
+        _visibleEntries = _entries;
+        _selectedFolders = [NSMutableSet new];
+        _gridIcons = icons;
+        _thumbnails = [NSMutableDictionary new];
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"批量归类";
+    self.tableView.rowHeight = 56;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(finish)];
+    self.assignItem = [[UIBarButtonItem alloc] initWithTitle:@"归入…" style:UIBarButtonItemStyleDone
+                                                       target:self action:@selector(showAssignActions)];
+    self.navigationItem.rightBarButtonItem = self.assignItem;
+    UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.searchResultsUpdater = self;
+    search.obscuresBackgroundDuringPresentation = NO;
+    search.searchBar.placeholder = @"搜应用名、分类，或「未分类」";
+    self.navigationItem.searchController = search;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
+    UIBarButtonItem *selectAll =
+        [[UIBarButtonItem alloc] initWithTitle:@"全选当前" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(selectAllVisible)];
+    UIBarButtonItem *clear =
+        [[UIBarButtonItem alloc] initWithTitle:@"清空" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(clearSelection)];
+    self.selectionItem = [[UIBarButtonItem alloc] initWithTitle:@"" style:UIBarButtonItemStylePlain target:nil action:nil];
+    self.selectionItem.enabled = NO;
+    UIBarButtonItem *flexible = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *flexible2 = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    self.toolbarItems = @[selectAll, flexible, self.selectionItem, flexible2, clear];
+    [self updateSelectionUI];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.navigationController setToolbarHidden:NO animated:animated];
+}
+- (void)finish {
+    void (^finish)(void) = self.onFinish;
+    [self dismissViewControllerAnimated:YES completion:^{ if (finish) finish(); }];
+}
+- (void)updateSelectionUI {
+    self.selectionItem.title = [NSString stringWithFormat:@"已选 %lu 个", (unsigned long)self.selectedFolders.count];
+    self.assignItem.enabled = self.selectedFolders.count > 0;
+}
+- (void)applySearchText:(NSString *)rawQuery {
+    NSString *query = [rawQuery stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    if (!query.length) {
+        self.visibleEntries = self.entries;
+    } else {
+        self.visibleEntries = [self.entries filteredArrayUsingPredicate:
+            [NSPredicate predicateWithBlock:^BOOL(LGEntry *entry, NSDictionary *bindings) {
+                return [entry.name localizedCaseInsensitiveContainsString:query] ||
+                       [(entry.category ?: @"未分类") localizedCaseInsensitiveContainsString:query] ||
+                       [entry.bundleId localizedCaseInsensitiveContainsString:query];
+            }]];
+    }
+    [self.tableView reloadData];
+    [self updateSelectionUI];
+}
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    [self applySearchText:searchController.searchBar.text];
+}
+- (void)selectAllVisible {
+    for (LGEntry *entry in self.visibleEntries) [self.selectedFolders addObject:entry.folder];
+    [self.tableView reloadData];
+    [self updateSelectionUI];
+}
+- (void)clearSelection {
+    [self.selectedFolders removeAllObjects];
+    [self.tableView reloadData];
+    [self updateSelectionUI];
+}
+- (UIImage *)thumbnailForEntry:(LGEntry *)entry {
+    UIImage *cached = self.thumbnails[entry.folder];
+    if (cached) return cached;
+    NSInteger style = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? 1 : 0;
+    UIImage *source = [self.gridIcons objectForKey:[NSString stringWithFormat:@"%@:%ld", entry.url.path, (long)style]];
+    if (!source) source = LGFastIcon(entry);
+    if (!source) {
+        source = [[UIImage systemImageNamed:@"app.fill"] imageWithTintColor:UIColor.systemGrayColor
+                                                              renderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(38, 38)];
+    UIImage *thumbnail = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [source drawInRect:CGRectMake(0, 0, 38, 38)];
+    }];
+    self.thumbnails[entry.folder] = thumbnail;
+    return thumbnail;
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.visibleEntries.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"BatchApp"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"BatchApp"];
+    LGEntry *entry = self.visibleEntries[indexPath.row];
+    cell.textLabel.text = entry.name;
+    cell.detailTextLabel.text = entry.category ?: @"未分类";
+    cell.detailTextLabel.textColor = entry.category.length ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
+    cell.imageView.image = [self thumbnailForEntry:entry];
+    cell.imageView.layer.cornerRadius = 8;
+    cell.imageView.clipsToBounds = YES;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.accessoryType = [self.selectedFolders containsObject:entry.folder]
+        ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    LGEntry *entry = self.visibleEntries[indexPath.row];
+    if ([self.selectedFolders containsObject:entry.folder]) [self.selectedFolders removeObject:entry.folder];
+    else [self.selectedFolders addObject:entry.folder];
+    [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+    [self updateSelectionUI];
+}
+- (void)applyCategory:(NSString *)category {
+    NSArray<NSString *> *folders = self.selectedFolders.allObjects;
+    LGAssignCategoryToFolders(category, folders);
+    for (LGEntry *entry in self.entries) {
+        if ([self.selectedFolders containsObject:entry.folder]) entry.category = category;
+    }
+    [self.selectedFolders removeAllObjects];
+    // Re-run the current search: apps just filed away drop out of a 未分类
+    // search, which is exactly the shrinking to-do list the user wants.
+    [self applySearchText:self.navigationItem.searchController.searchBar.text];
+}
+- (void)showAssignActions {
+    if (!self.selectedFolders.count || self.presentedViewController) return;
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"把 %lu 个应用归入", (unsigned long)self.selectedFolders.count]
+        message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *category in LGCategoryNames()) {
+        [sheet addAction:[UIAlertAction actionWithTitle:category style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) { [weakSelf applyCategory:category]; }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"新建分类…" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                LGPromptForCategoryName(weakSelf, @"新建分类", nil, ^(NSString *name) {
+                    NSString *category = LGCreateCategoryNamed(name);
+                    if (category) [weakSelf applyCategory:category];
+                });
+            });
+        }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"未分类" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) { [weakSelf applyCategory:nil]; }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.barButtonItem = self.assignItem;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+@end
+
+#pragma mark - Category management
+
+@interface LGCategoryManagerController : UITableViewController
+@property(nonatomic, strong) NSArray<LGEntry *> *entries;
+@property(nonatomic, strong) NSMutableArray<NSString *> *categories;
+@property(nonatomic, copy) void (^onFinish)(void);
+- (instancetype)initWithEntries:(NSArray<LGEntry *> *)entries;
+@end
+
+@implementation LGCategoryManagerController
+- (instancetype)initWithEntries:(NSArray<LGEntry *> *)entries {
+    if ((self = [super initWithStyle:UITableViewStylePlain])) {
+        _entries = entries;
+        _categories = [LGCategoryNames() mutableCopy];
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"管理分类";
+    self.tableView.rowHeight = 56;
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(finish)];
+    UIBarButtonItem *add = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                                         target:self action:@selector(addCategory)];
+    self.navigationItem.rightBarButtonItems = @[add, self.editButtonItem];
+    [self updateEmptyState];
+}
+- (void)finish {
+    void (^finish)(void) = self.onFinish;
+    [self dismissViewControllerAnimated:YES completion:^{ if (finish) finish(); }];
+}
+- (void)updateEmptyState {
+    if (self.categories.count) {
+        self.tableView.backgroundView = nil;
+        return;
+    }
+    UILabel *empty = [UILabel new];
+    empty.text = @"还没有分类\n点右上角 ＋ 新建，或去「批量归类」里边选边建";
+    empty.numberOfLines = 0;
+    empty.textAlignment = NSTextAlignmentCenter;
+    empty.textColor = UIColor.secondaryLabelColor;
+    self.tableView.backgroundView = empty;
+}
+- (NSUInteger)countForCategory:(NSString *)category {
+    NSUInteger count = 0;
+    for (LGEntry *entry in self.entries) if ([entry.category isEqualToString:category]) count++;
+    return count;
+}
+- (void)showMessage:(NSString *)title {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
+    });
+}
+- (void)addCategory {
+    __weak typeof(self) weakSelf = self;
+    LGPromptForCategoryName(self, @"新建分类", nil, ^(NSString *name) {
+        if (LGExistingCategoryName(name)) {
+            [weakSelf showMessage:[NSString stringWithFormat:@"「%@」已经有了", LGExistingCategoryName(name)]];
+            return;
+        }
+        NSString *category = LGCreateCategoryNamed(name);
+        if (!category) return;
+        weakSelf.categories = [LGCategoryNames() mutableCopy];
+        [weakSelf updateEmptyState];
+        [weakSelf.tableView reloadData];
+    });
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.categories.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Category"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"Category"];
+    NSString *category = self.categories[indexPath.row];
+    cell.textLabel.text = category;
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个应用 · 点按改名，编辑可排序或删除",
+                                 (unsigned long)[self countForCategory:category]];
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.showsReorderControl = YES;
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.editing) return;
+    NSString *old = self.categories[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    LGPromptForCategoryName(self, @"分类改名", old, ^(NSString *name) {
+        if ([name isEqualToString:old]) return;
+        if (LGExistingCategoryName(name)) {
+            [weakSelf showMessage:[NSString stringWithFormat:@"「%@」已经有了", LGExistingCategoryName(name)]];
+            return;
+        }
+        // Read assignments before the list changes: the map drops categories
+        // that are no longer in the list, so order matters here.
+        NSMutableDictionary<NSString *, NSString *> *map = LGCategoryAssignmentMap();
+        for (NSString *folder in map.allKeys) {
+            if ([map[folder] isEqualToString:old]) map[folder] = name;
+        }
+        NSUInteger index = [weakSelf.categories indexOfObject:old];
+        if (index == NSNotFound) return;
+        weakSelf.categories[index] = name;
+        LGSaveCategoryNames(weakSelf.categories);
+        LGSaveCategoryAssignmentMap(map);
+        for (LGEntry *entry in weakSelf.entries) {
+            if ([entry.category isEqualToString:old]) entry.category = name;
+        }
+        if ([LGSelectedCategoryFilter() isEqualToString:name] ||
+            [[NSUserDefaults.standardUserDefaults stringForKey:LGSelectedCategoryKey] isEqualToString:old]) {
+            LGSetSelectedCategoryFilter(name);
+        }
+        [weakSelf.tableView reloadData];
+    });
+}
+- (BOOL)tableView:(UITableView *)tableView canMoveRowAtIndexPath:(NSIndexPath *)indexPath { return YES; }
+- (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
+    NSString *category = self.categories[source.row];
+    [self.categories removeObjectAtIndex:source.row];
+    [self.categories insertObject:category atIndex:destination.row];
+    LGSaveCategoryNames(self.categories);
+}
+- (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle
+    forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (editingStyle != UITableViewCellEditingStyleDelete) return;
+    NSString *category = self.categories[indexPath.row];
+    NSUInteger count = [self countForCategory:category];
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"删除分类「%@」？", category]
+        message:[NSString stringWithFormat:@"里面的 %lu 个应用会变成未分类，应用本身不受影响。", (unsigned long)count]
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        [weakSelf.tableView reloadData];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        NSMutableDictionary<NSString *, NSString *> *map = LGCategoryAssignmentMap();
+        for (NSString *folder in map.allKeys) {
+            if ([map[folder] isEqualToString:category]) [map removeObjectForKey:folder];
+        }
+        [weakSelf.categories removeObject:category];
+        LGSaveCategoryNames(weakSelf.categories);
+        LGSaveCategoryAssignmentMap(map);
+        for (LGEntry *entry in weakSelf.entries) {
+            if ([entry.category isEqualToString:category]) entry.category = nil;
+        }
+        if ([[NSUserDefaults.standardUserDefaults stringForKey:LGSelectedCategoryKey] isEqualToString:category]) {
+            LGSetSelectedCategoryFilter(nil);
+        }
+        [weakSelf updateEmptyState];
+        [weakSelf.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+
 // LiveContainer 3.8.x can show its own search field in the navigation area.
 // Walking the window (skipping our overlay) lets us avoid stacking a second one.
 static BOOL LGIsSearchField(UIView *view) {
@@ -358,6 +830,8 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
 @property(nonatomic, strong) UIView *dimView;
 @property(nonatomic, strong) UICollectionView *collection;
 @property(nonatomic, strong) UISearchBar *search;
+@property(nonatomic, strong) UIScrollView *categoryBar;
+@property(nonatomic, strong) UIButton *categoryManageButton;
 @property(nonatomic, strong) UIStackView *bar;
 @property(nonatomic, strong) UIButton *returnButton;
 @property(nonatomic, strong) UILabel *empty;
@@ -378,6 +852,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
 @property(nonatomic) CGPoint pressStart;
 @property(nonatomic) BOOL hadNativeTopSearch;
 @property(nonatomic) CGFloat lastTopInset;
+@property(nonatomic) CGFloat lastCategoryBarWidth;
 @property(nonatomic) UIEdgeInsets lastSafeInsets;
 @property(nonatomic, strong) NSMutableSet<NSString *> *pendingIcons;
 @property(nonatomic, strong) id nativeSearchObserver;
@@ -419,9 +894,28 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     self.bar.hidden = YES;
     self.search = [UISearchBar new];
     self.search.searchBarStyle = UISearchBarStyleMinimal;
-    self.search.placeholder = @"搜索应用";
+    self.search.placeholder = @"搜索应用或分类";
     self.search.delegate = self;
     [self.panel addSubview:self.search];
+    self.categoryBar = [UIScrollView new];
+    self.categoryBar.showsHorizontalScrollIndicator = NO;
+    self.categoryBar.alwaysBounceHorizontal = YES;
+    self.categoryBar.clipsToBounds = YES;
+    self.categoryBar.accessibilityLabel = @"分类筛选";
+    [self.panel addSubview:self.categoryBar];
+    self.categoryManageButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.categoryManageButton setTitle:@"归类" forState:UIControlStateNormal];
+    self.categoryManageButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [self.categoryManageButton setTitleColor:UIColor.systemBlueColor forState:UIControlStateNormal];
+    self.categoryManageButton.backgroundColor =
+        [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.94];
+    self.categoryManageButton.layer.cornerRadius = 16;
+    self.categoryManageButton.layer.borderWidth = 0.5;
+    self.categoryManageButton.layer.borderColor = UIColor.separatorColor.CGColor;
+    self.categoryManageButton.accessibilityLabel = @"批量归类和管理分类";
+    [self.categoryManageButton addTarget:self action:@selector(showCategoryActions)
+                        forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:self.categoryManageButton];
     UICollectionViewFlowLayout *layout = [UICollectionViewFlowLayout new];
     layout.minimumInteritemSpacing = 0;
     layout.minimumLineSpacing = 16;
@@ -539,10 +1033,18 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     self.backgroundView.frame = self.panel.bounds;
     self.dimView.frame = self.panel.bounds;
     self.search.frame = CGRectMake(4, top, MAX(0,w-8), 48);
+    CGFloat categoryY = top + (hasNativeTopSearch ? 0 : 48);
+    CGFloat manageWidth = 62;
+    self.categoryBar.frame = CGRectMake(0, categoryY, MAX(0, w-manageWidth-8), 44);
+    self.categoryManageButton.frame = CGRectMake(MAX(0, w-manageWidth-12), categoryY+6, manageWidth, 32);
+    if (fabs(self.categoryBar.bounds.size.width - self.lastCategoryBarWidth) > 0.5) {
+        self.lastCategoryBarWidth = self.categoryBar.bounds.size.width;
+        [self reloadCategoryBar];  // first real layout / rotation: keep the selected chip visible
+    }
     CGFloat footerHeight = MAX(24, self.footer.font.lineHeight + 2);
     CGFloat footerGap = 14;
     self.footer.frame = CGRectMake(0, MAX(0, h-safe.bottom-footerHeight-footerGap), w, footerHeight);
-    CGFloat headerHeight = hasNativeTopSearch ? 8 : 48;
+    CGFloat headerHeight = (categoryY - top) + 48;
     CGRect frame = CGRectMake(0, top+headerHeight, w, MAX(0, h-top-headerHeight-safe.bottom-footerHeight-footerGap-2));
     BOOL resized = !CGSizeEqualToSize(self.collection.bounds.size, frame.size);
     self.collection.frame = frame;
@@ -592,6 +1094,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     self.entries = LGReadApps(self.hiddenUnlocked);
     // Keep the icon cache: clearing it forced every icon to be regenerated on each
     // tab switch, which is what made returning to this page stall for ~1s.
+    [self reloadCategoryBar];
     [self filter];
     [self.collection.refreshControl endRefreshing];
     LGLog([NSString stringWithFormat:@"Loaded %lu app(s); skipped hidden=%lu ambiguous=%lu damaged=%lu",
@@ -599,16 +1102,188 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
            (unsigned long)LGCountAmbiguous, (unsigned long)LGCountDamaged]);
 }
 - (void)filter {
-    NSString *query = self.search.text ?: @"";
+    NSString *selected = LGSelectedCategoryFilter();
+    NSString *query = [self.search.text stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
     self.filtered = [self.entries filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LGEntry *entry, NSDictionary *bindings) {
-        return query.length == 0 || [entry.name localizedCaseInsensitiveContainsString:query];
+        if ([selected isEqualToString:LGUncategorizedFilter] && entry.category.length) return NO;
+        if (selected.length && ![selected isEqualToString:LGUncategorizedFilter] &&
+            ![entry.category isEqualToString:selected]) return NO;
+        if (!query.length) return YES;
+        return [entry.name localizedCaseInsensitiveContainsString:query] ||
+               [(entry.category ?: @"未分类") localizedCaseInsensitiveContainsString:query] ||
+               [entry.bundleId localizedCaseInsensitiveContainsString:query];
     }]];
+    NSString *scope = !selected ? nil
+        : [selected isEqualToString:LGUncategorizedFilter] ? @"未分类" : selected;
+    if (query.length) {
+        self.empty.text = [NSString stringWithFormat:@"没有找到「%@」\n可以搜应用名、分类名或 Bundle ID", query];
+    } else if (scope) {
+        self.empty.text = @"这个分类还没有应用\n点右上角「归类」，一次勾选多个应用放进来";
+    } else {
+        self.empty.text = @"没有可显示的应用\n隐藏应用和完整管理请打开原生列表";
+    }
     self.empty.hidden = self.filtered.count != 0;
     NSString *fmt = [LGGet(NSUserDefaults.class, @"lcMainBundle") localizedStringForKey:@"lc.appList.appCounter" value:@"共 %lld 个 App" table:nil];
     if (![fmt isKindOfClass:NSString.class] || fmt.length == 0) fmt = @"共 %lld 个 App";
     NSString *counter = [NSString localizedStringWithFormat:fmt, (long long)self.filtered.count];
-    self.footer.text = counter;
+    self.footer.text = scope ? [NSString stringWithFormat:@"%@ · %@", scope, counter] : counter;
     [self.collection reloadData];
+}
+
+#pragma mark - Category bar and actions
+
+- (void)reloadCategoryBar {
+    for (UIView *subview in [self.categoryBar.subviews copy]) [subview removeFromSuperview];
+    NSString *selected = LGSelectedCategoryFilter();
+    NSMutableDictionary<NSString *, NSNumber *> *counts = [NSMutableDictionary new];
+    NSUInteger uncategorized = 0;
+    for (LGEntry *entry in self.entries) {
+        if (entry.category.length) counts[entry.category] = @(counts[entry.category].unsignedIntegerValue + 1);
+        else uncategorized++;
+    }
+    NSMutableArray<NSArray *> *items = [NSMutableArray new];
+    [items addObject:@[@"全部", @(self.entries.count), @""]];
+    [items addObject:@[@"未分类", @(uncategorized), LGUncategorizedFilter]];
+    for (NSString *category in LGCategoryNames()) {
+        [items addObject:@[category, counts[category] ?: @0, category]];
+    }
+    UIFont *font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    CGFloat x = 12;
+    CGRect selectedFrame = CGRectZero;
+    for (NSArray *item in items) {
+        NSString *filter = item[2];
+        BOOL isSelected = selected ? [selected isEqualToString:filter] : filter.length == 0;
+        NSString *title = [NSString stringWithFormat:@"%@  %@", item[0], item[1]];
+        UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
+        [chip setTitle:title forState:UIControlStateNormal];
+        chip.titleLabel.font = font;
+        chip.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        CGFloat textWidth = [title sizeWithAttributes:@{NSFontAttributeName: font}].width;
+        CGFloat width = MIN(190, MAX(58, ceil(textWidth) + 28));
+        chip.frame = CGRectMake(x, 6, width, 32);
+        chip.layer.cornerRadius = 16;
+        chip.layer.borderWidth = isSelected ? 0 : 0.5;
+        chip.layer.borderColor = UIColor.separatorColor.CGColor;
+        chip.backgroundColor = isSelected ? UIColor.systemBlueColor
+            : [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.94];
+        [chip setTitleColor:isSelected ? UIColor.whiteColor : UIColor.labelColor forState:UIControlStateNormal];
+        chip.accessibilityLabel = [NSString stringWithFormat:@"分类 %@，%@ 个应用", item[0], item[1]];
+        chip.accessibilityTraits = isSelected
+            ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
+        objc_setAssociatedObject(chip, &LGCategoryFilterKey, filter, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [chip addTarget:self action:@selector(categoryChipTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.categoryBar addSubview:chip];
+        if (isSelected) selectedFrame = chip.frame;
+        x += width + 8;
+    }
+    self.categoryBar.contentSize = CGSizeMake(MAX(x + 4, self.categoryBar.bounds.size.width), 44);
+    if (!CGRectIsEmpty(selectedFrame) && self.categoryBar.bounds.size.width > 0) {
+        [self.categoryBar scrollRectToVisible:CGRectInset(selectedFrame, -12, 0) animated:NO];
+    }
+}
+- (void)categoryChipTapped:(UIButton *)sender {
+    NSString *filter = objc_getAssociatedObject(sender, &LGCategoryFilterKey);
+    LGSetSelectedCategoryFilter(filter.length ? filter : nil);
+    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [haptic impactOccurred];
+    [self reloadCategoryBar];
+    [self filter];
+    self.collection.contentOffset = CGPointMake(0, -self.collection.adjustedContentInset.top);
+}
+- (void)presentBatchCategories {
+    if (self.presentedViewController) return;
+    LGBatchCategoryController *controller =
+        [[LGBatchCategoryController alloc] initWithEntries:self.entries icons:self.icons];
+    __weak typeof(self) weakSelf = self;
+    controller.onFinish = ^{ [weakSelf refresh]; };
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+- (void)presentCategoryManager {
+    if (self.presentedViewController) return;
+    LGCategoryManagerController *controller =
+        [[LGCategoryManagerController alloc] initWithEntries:self.entries];
+    __weak typeof(self) weakSelf = self;
+    controller.onFinish = ^{ [weakSelf refresh]; };
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+- (void)showCategoryActions {
+    if (self.presentedViewController) return;
+    NSUInteger uncategorized = 0;
+    for (LGEntry *entry in self.entries) if (!entry.category.length) uncategorized++;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"分类"
+        message:[NSString stringWithFormat:@"%lu 个分类 · %lu 个应用还没分类",
+                 (unsigned long)LGCategoryNames().count, (unsigned long)uncategorized]
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"批量归类" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf presentBatchCategories];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"新建分类…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LGPromptForCategoryName(weakSelf, @"新建分类", nil, ^(NSString *name) {
+                NSString *category = LGCreateCategoryNamed(name);
+                if (!category) return;
+                LGSetSelectedCategoryFilter(category);
+                [weakSelf reloadCategoryBar];
+                [weakSelf filter];
+            });
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"管理分类" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf presentCategoryManager];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController && self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+        sheet.popoverPresentationController.sourceView = self.categoryManageButton;
+        sheet.popoverPresentationController.sourceRect = self.categoryManageButton.bounds;
+    }
+    [self presentAlert:sheet retries:3];
+}
+- (void)showCategoryPickerForEntry:(LGEntry *)entry {
+    if (self.presentedViewController) return;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:entry.name
+        message:[NSString stringWithFormat:@"当前分类：%@", entry.category ?: @"未分类"]
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    void (^apply)(NSString *) = ^(NSString *category) {
+        LGAssignCategoryToFolders(category, @[entry.folder]);
+        entry.category = category;
+        [weakSelf reloadCategoryBar];
+        [weakSelf filter];
+    };
+    [sheet addAction:[UIAlertAction
+        actionWithTitle:entry.category.length ? @"未分类" : @"✓ 未分类"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { apply(nil); }]];
+    for (NSString *category in LGCategoryNames()) {
+        NSString *title = [entry.category isEqualToString:category]
+            ? [NSString stringWithFormat:@"✓ %@", category] : category;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) { apply(category); }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"新建分类…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LGPromptForCategoryName(weakSelf, @"新建分类", nil, ^(NSString *name) {
+                NSString *category = LGCreateCategoryNamed(name);
+                if (category) apply(category);
+            });
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController && self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+        sheet.popoverPresentationController.sourceView = self.collection;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.collection.bounds),
+                                                                     CGRectGetMidY(self.collection.bounds), 1, 1);
+    }
+    [self presentAlert:sheet retries:3];
 }
 - (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText { [self filter]; }
 - (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar { [searchBar resignFirstResponder]; }
@@ -1038,8 +1713,15 @@ LGLog([NSString stringWithFormat:
     }
 }
 - (void)showActionsForEntry:(LGEntry *)entry cell:(UICollectionViewCell *)cell {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:entry.name message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:entry.name
+        message:[NSString stringWithFormat:@"分类：%@", entry.category ?: @"未分类"]
+        preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"设置分类…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf showCategoryPickerForEntry:entry];
+        });
+    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"隐藏" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [weakSelf hideEntry:entry];
     }]];
@@ -1153,6 +1835,7 @@ LGLog([NSString stringWithFormat:
     if (!order) order = [NSMutableArray new];
     [order removeObject:entry.folder];
     [[NSUserDefaults standardUserDefaults] setObject:order forKey:LGOrder];
+    LGAssignCategoryToFolders(nil, @[entry.folder]);
     [self refresh];
     [self showAlertTitle:@"已卸载" message:@"应用包已删除。建议完全退出并重新打开 LiveContainer，刷新原生列表。"];
 }
@@ -1163,21 +1846,41 @@ LGLog([NSString stringWithFormat:
     // Never overwrite the manual order from a name/date mode or a search
     // result: self.filtered is not the full custom order in either case.
     if (!LGIsCustomSort() || self.search.text.length) return;
-    NSMutableArray<NSString *> *folders = [[self.filtered valueForKey:@"folder"] mutableCopy];
-    // Apps not currently shown (hidden ones) keep their saved place instead
+    NSMutableArray<NSString *> *folders = [[self.entries valueForKey:@"folder"] mutableCopy];
+    // Apps not currently loaded (hidden ones) keep their saved place instead
     // of being dropped from the order by a drag among the visible ones.
     for (NSString *folder in [NSUserDefaults.standardUserDefaults arrayForKey:LGOrder]) {
         if ([folder isKindOfClass:NSString.class] && ![folders containsObject:folder]) {
             [folders addObject:folder];
         }
     }
+    // A category shows only a slice of the grid. Put the reordered slice back
+    // into the exact slots it already occupied, so arranging one category
+    // never drags its apps to the front of 全部 or shuffles the others.
+    NSArray<NSString *> *visible = [self.filtered valueForKey:@"folder"];
+    NSSet<NSString *> *visibleSet = [NSSet setWithArray:visible];
+    NSUInteger visibleIndex = 0;
+    for (NSUInteger i = 0; i < folders.count && visibleIndex < visible.count; i++) {
+        if ([visibleSet containsObject:folders[i]]) folders[i] = visible[visibleIndex++];
+    }
     [[NSUserDefaults standardUserDefaults] setObject:folders forKey:LGOrder];
+    NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary new];
+    for (NSUInteger i = 0; i < folders.count; i++) rank[folders[i]] = @(i);
+    self.entries = [self.entries sortedArrayUsingComparator:^NSComparisonResult(LGEntry *a, LGEntry *b) {
+        NSInteger rankA = rank[a.folder] ? rank[a.folder].integerValue : NSIntegerMax;
+        NSInteger rankB = rank[b.folder] ? rank[b.folder].integerValue : NSIntegerMax;
+        if (rankA == rankB) return NSOrderedSame;
+        return rankA < rankB ? NSOrderedAscending : NSOrderedDescending;
+    }];
     // Mirror into LiveContainer's custom-sort store only when the user already
     // selected custom sorting there, so the native list never changes mode itself.
     NSUserDefaults *group = LGAppGroupDefaults();
     if (group && [[group stringForKey:@"LCAppSortType"] isEqualToString:@"custom"]) {
         NSMutableArray<NSString *> *nativeOrder = [NSMutableArray new];
-        for (LGEntry *entry in self.filtered) {
+        NSMutableDictionary<NSString *, LGEntry *> *byFolder = [NSMutableDictionary new];
+        for (LGEntry *entry in self.entries) byFolder[entry.folder] = entry;
+        for (NSString *folder in folders) {
+            LGEntry *entry = byFolder[folder];
             if (entry.bundleId.length) [nativeOrder addObject:[NSString stringWithFormat:@"%@:%@", entry.bundleId, entry.folder]];
         }
         [group setObject:nativeOrder forKey:@"LCCustomSortOrder"];
@@ -1280,6 +1983,16 @@ LGLog([NSString stringWithFormat:
             [self refresh];
         }]];
     }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"分类：批量归类" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self presentBatchCategories];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"分类：管理分类" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self presentCategoryManager];
+        });
+    }]];
     if ([NSFileManager.defaultManager fileExistsAtPath:LGLogPath()]) {
         [sheet addAction:[UIAlertAction actionWithTitle:@"导出调试日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             // Wait for the action sheet to finish dismissing before presenting the share sheet.
@@ -1310,7 +2023,11 @@ LGLog([NSString stringWithFormat:
 }
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) [self.collection reloadData];
+    if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+        self.categoryManageButton.layer.borderColor = UIColor.separatorColor.CGColor;
+        [self reloadCategoryBar];
+        [self.collection reloadData];
+    }
 }
 @end
 
