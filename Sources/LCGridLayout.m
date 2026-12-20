@@ -1144,10 +1144,12 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     }
     NSMutableArray<NSArray *> *items = [NSMutableArray new];
     [items addObject:@[@"全部", @(self.entries.count), @""]];
-    [items addObject:@[@"未分类", @(uncategorized), LGUncategorizedFilter]];
     for (NSString *category in LGCategoryNames()) {
         [items addObject:@[category, counts[category] ?: @0, category]];
     }
+    // 未分类 is the leftovers, not a destination: once real categories exist
+    // it belongs after them, at the end of the bar.
+    [items addObject:@[@"未分类", @(uncategorized), LGUncategorizedFilter]];
     UIFont *font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     CGFloat x = 12;
     CGRect selectedFrame = CGRectZero;
@@ -1260,9 +1262,6 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
         [weakSelf reloadCategoryBar];
         [weakSelf filter];
     };
-    [sheet addAction:[UIAlertAction
-        actionWithTitle:entry.category.length ? @"未分类" : @"✓ 未分类"
-        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { apply(nil); }]];
     for (NSString *category in LGCategoryNames()) {
         NSString *title = [entry.category isEqualToString:category]
             ? [NSString stringWithFormat:@"✓ %@", category] : category;
@@ -1277,6 +1276,9 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
             });
         });
     }]];
+    [sheet addAction:[UIAlertAction
+        actionWithTitle:entry.category.length ? @"未分类" : @"✓ 未分类"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { apply(nil); }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     if (sheet.popoverPresentationController && self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
         sheet.popoverPresentationController.sourceView = self.collection;

@@ -1,4 +1,4 @@
-LCGridLayout v24.5-jia（Jia 版，基于 YikeShu19 v24.1）
+LCGridLayout v24.6-jia（Jia 版，基于 YikeShu19 v24.1）
 
 基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，v24.3-jia 修正添加时间的取值，v24.4-jia 增加名称 Z 到 A 与最近使用两档，v24.5-jia 增加应用分类（顶部筛选条、批量归类、分类管理），其余功能保持 v24.1 不变。
 
@@ -47,7 +47,7 @@ v24.1 修复内容
 
 安装（摘要）
 
-1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.5-jia.dylib
+1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.6-jia.dylib
 2. 点击 Tweaks 页的签名按钮，使用当前证书重签
 3. Settings 底部连续点击版本号 5 次 → Developer Settings → 打开 Load Tweaks to LiveContainer Itself
 4. 完全退出 LiveContainer，重新打开
@@ -135,6 +135,7 @@ Host gate passed: LiveContainer 3.8.11 (>= 3.8.0); LCGridLayout_v10.dylib loaded
 
 变更记录
 
+* v24.6-jia：「未分类」移到分类标签排和单个应用分类菜单的最后，全部和自建分类在前。
 * v24.5-jia：增加应用分类。顶部横滑标签筛选（全部 / 未分类 / 自建分类带数量），「归类」里可批量勾选归类、新建分类、管理分类（改名 / 排序 / 删除），长按图标可单独设置分类；搜索扩展到分类名和 Bundle ID；分类内拖动排序按原槽位合并回全局自定义顺序。
 * v24.4-jia：排序增加名称 Z 到 A、最近使用两档（最近使用读 LCAppInfo.plist 的 lastLaunched，与原生列表同源）。
 * v24.3-jia：添加时间改读 LCAppInfo.plist 的 installationDate。v24.2 用 .app 文件夹创建时间，LC 解压 IPA 时会还原 IPA 时间戳，刚装的应用会按打包时间/名称排；真机确认后修正。
