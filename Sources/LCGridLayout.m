@@ -824,7 +824,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
 }
 @end
 
-@interface LGGridController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate, PHPickerViewControllerDelegate>
+@interface LGGridController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate, PHPickerViewControllerDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) UIView *panel;
 @property(nonatomic, strong) UIImageView *backgroundView;
 @property(nonatomic, strong) UIView *dimView;
@@ -955,6 +955,18 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     self.longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
     self.longPress.minimumPressDuration = 0.3;
     [self.collection addGestureRecognizer:self.longPress];
+    // Quick horizontal swipe on the grid itself flips category, following the
+    // chip order (全部 -> categories -> 未分类) and wrapping at both ends.
+    // It lives on the collection only, so swiping the chip bar still scrolls
+    // the chips, and a slow long-press drag never looks like a swipe.
+    for (NSNumber *direction in @[@(UISwipeGestureRecognizerDirectionLeft),
+                                  @(UISwipeGestureRecognizerDirectionRight)]) {
+        UISwipeGestureRecognizer *swipe =
+            [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(handleCategorySwipe:)];
+        swipe.direction = (UISwipeGestureRecognizerDirection)direction.unsignedIntegerValue;
+        swipe.delegate = self;
+        [self.collection addGestureRecognizer:swipe];
+    }
     self.footer = [UILabel new];
     self.footer.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     self.footer.textColor = UIColor.secondaryLabelColor;
@@ -1192,6 +1204,48 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     [self reloadCategoryBar];
     [self filter];
     self.collection.contentOffset = CGPointMake(0, -self.collection.adjustedContentInset.top);
+}
+- (void)handleCategorySwipe:(UISwipeGestureRecognizer *)gesture {
+    if (self.nativeMode || self.draggingCell || self.menuShown || self.presentedViewController) return;
+    NSMutableArray<NSString *> *filters = [NSMutableArray arrayWithObject:@""];
+    [filters addObjectsFromArray:LGCategoryNames()];
+    [filters addObject:LGUncategorizedFilter];
+    if (filters.count < 2) return;
+    NSString *selected = LGSelectedCategoryFilter() ?: @"";
+    NSUInteger index = [filters indexOfObject:selected];
+    if (index == NSNotFound) index = 0;
+    BOOL next = gesture.direction == UISwipeGestureRecognizerDirectionLeft;
+    NSUInteger target = next ? (index + 1) % filters.count
+                             : (index + filters.count - 1) % filters.count;
+    NSString *filter = filters[target];
+    LGSetSelectedCategoryFilter(filter.length ? filter : nil);
+    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [haptic impactOccurred];
+    [self reloadCategoryBar];
+    [self filter];
+    self.collection.contentOffset = CGPointMake(0, -self.collection.adjustedContentInset.top);
+    // Slide the new category in from the side the swipe came from, so the
+    // direction reads even when the two categories look similar.
+    self.collection.transform = CGAffineTransformMakeTranslation(next ? 28 : -28, 0);
+    self.collection.alpha = 0.35;
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.collection.transform = CGAffineTransformIdentity;
+        self.collection.alpha = 1;
+    } completion:nil];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if ([gestureRecognizer isKindOfClass:UISwipeGestureRecognizer.class]) {
+        // Keep the screen edges for the system back gesture.
+        CGFloat x = [touch locationInView:self.view].x;
+        if (x < 20 || x > self.view.bounds.size.width - 20) return NO;
+    }
+    return YES;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    // Let the grid keep its vertical scroll; the swipe only claims quick,
+    // clearly horizontal flicks.
+    return [gestureRecognizer isKindOfClass:UISwipeGestureRecognizer.class];
 }
 - (void)presentBatchCategories {
     if (self.presentedViewController) return;
