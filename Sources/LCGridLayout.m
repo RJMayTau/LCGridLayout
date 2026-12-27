@@ -1402,12 +1402,27 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     }
 }
 - (void)collectionView:(UICollectionView *)collectionView didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
-    LGEntry *entry = self.filtered[indexPath.item];
+    [self launchEntry:self.filtered[indexPath.item] forceMultitask:nil];
+}
+// forceMultitask nil follows LiveContainer's own decision (per-app setting,
+// then the global switch); @YES/@NO is the long-press menu asking for the
+// opposite of that decision, exactly like the native context menu.
+- (void)launchEntry:(LGEntry *)entry forceMultitask:(NSNumber *)forceMultitask {
     // Hidden entries are shown only after unlocking, so they must stay launchable;
     // only damaged metadata (or a stale hidden entry) is dropped here.
     LGEntryState state = LGEntryStateFor(entry.url);
     if (state == LGEntryStateDamaged || (state == LGEntryStateHidden && !self.hiddenUnlocked)) {
         [self refresh];
+        return;
+    }
+    // A freshly installed app has no container yet: LCAppInfo.plist carries
+    // neither LCContainers nor LCDataUUID. Native first launch creates one
+    // inside LCAppModel.runApp, but this grid launches through the internal
+    // route and bypasses runApp, so bootstrap used to die with "container
+    // not found" until the folder was created by hand in native settings.
+    NSString *dataUUID = [self ensureContainerForEntry:entry];
+    if (!dataUUID) {
+        [self showError:@"无法为这个应用创建数据文件夹，请改用原生列表启动一次。"];
         return;
     }
 
@@ -1450,7 +1465,8 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     components.scheme = scheme;
     components.host = @"livecontainer-launch";
     components.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"bundle-name" value:entry.folder]
+        [NSURLQueryItem queryItemWithName:@"bundle-name" value:entry.folder],
+        [NSURLQueryItem queryItemWithName:@"container-folder-name" value:dataUUID]
     ];
 
     NSURL *url = components.URL;
@@ -1499,7 +1515,6 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
             BOOL is32bit =
                 ((BOOL (*)(id, SEL))objc_msgSend)(appInfo, is32bitSelector);
 
-            NSString *dataUUID = LGGet(appInfo, @"dataUUID");
             NSString *displayName = LGGet(appInfo, @"displayName");
 
             BOOL globalMultitask =
@@ -1509,6 +1524,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
                 classicMode == 0 &&
                 (multitaskSpecified == 2 ||
                  (multitaskSpecified == 0 && globalMultitask));
+            BOOL effectiveMultitask = forceMultitask ? forceMultitask.boolValue : shouldMultitask;
 
             LGLog([NSString stringWithFormat:
                 @"Multitask decision: classicMode=%lu specified=%ld global=%@ jit=%@ 32bit=%@",
@@ -1519,7 +1535,8 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
                 is32bit ? @"YES" : @"NO"]);
 
             if (@available(iOS 16.0, *)) {
-                if (shouldMultitask &&
+                if (effectiveMultitask &&
+                    classicMode == 0 &&
                     !jitNeeded &&
                     !is32bit &&
                     [dataUUID isKindOfClass:NSString.class] &&
@@ -1569,6 +1586,8 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
         }
     }
 
+    [NSUserDefaults.standardUserDefaults setObject:entry.folder forKey:@"selected"];
+    [NSUserDefaults.standardUserDefaults setObject:dataUUID forKey:@"selectedContainer"];
     Class sharedUtils = NSClassFromString(@"LCSharedUtils");
     SEL launchSelector = NSSelectorFromString(@"launchToGuestAppWithURL:");
 
@@ -1768,14 +1787,330 @@ LGLog([NSString stringWithFormat:
         }
     }
 }
+
+#pragma mark - Containers and native-menu actions
+
+- (NSURL *)dataRootForEntry:(LGEntry *)entry {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (entry.shared) {
+        NSURL *group = LGGet(NSClassFromString(@"LCSharedUtils"), @"appGroupPath");
+        if (![group isKindOfClass:NSURL.class]) {
+            group = [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.SideStore.SideStore"];
+        }
+        if (group) return [group URLByAppendingPathComponent:@"LiveContainer/Data/Application"];
+    }
+    NSURL *docs = [fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
+    return [docs URLByAppendingPathComponent:@"Data/Application"];
+}
+- (NSArray<NSDictionary *> *)containerDictsForEntry:(LGEntry *)entry {
+    NSDictionary *meta = LGPlist([entry.url URLByAppendingPathComponent:@"LCAppInfo.plist"]);
+    NSMutableArray<NSDictionary *> *result = [NSMutableArray new];
+    for (id container in meta[@"LCContainers"]) {
+        if ([container isKindOfClass:NSDictionary.class] &&
+            [container[@"folderName"] isKindOfClass:NSString.class] &&
+            [container[@"folderName"] length]) {
+            [result addObject:container];
+        }
+    }
+    return result;
+}
+// Mirror of what LCAppModel.runApp does on native first launch: an app with
+// no container gets a fresh UUID container, registered in LCAppInfo.plist
+// (LCContainers + LCDataUUID) with its folder and LCContainerInfo.plist on
+// disk. Existing containers are left alone; only a missing/stale default
+// pointer is repaired to the first container.
+- (NSString *)ensureContainerForEntry:(LGEntry *)entry {
+    NSURL *metaURL = [entry.url URLByAppendingPathComponent:@"LCAppInfo.plist"];
+    NSMutableDictionary *meta = [LGPlist(metaURL) mutableCopy] ?: [NSMutableDictionary new];
+    NSArray<NSDictionary *> *containers = [self containerDictsForEntry:entry];
+    NSString *dataUUID = [meta[@"LCDataUUID"] isKindOfClass:NSString.class] ? meta[@"LCDataUUID"] : nil;
+    BOOL metaChanged = NO;
+    if (containers.count == 0) {
+        dataUUID = NSUUID.UUID.UUIDString;
+        containers = @[@{@"folderName": dataUUID, @"name": dataUUID}];
+        meta[@"LCContainers"] = containers;
+        meta[@"LCDataUUID"] = dataUUID;
+        metaChanged = YES;
+        LGLog([NSString stringWithFormat:@"Created first container %@ for %@", dataUUID, entry.folder]);
+    } else if (!dataUUID || ![[containers valueForKey:@"folderName"] containsObject:dataUUID]) {
+        dataUUID = containers.firstObject[@"folderName"];
+        meta[@"LCDataUUID"] = dataUUID;
+        metaChanged = YES;
+    }
+    if (metaChanged) {
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:meta
+            format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        if (!data || ![data writeToURL:metaURL atomically:YES]) return nil;
+    }
+    NSURL *folderURL = [[self dataRootForEntry:entry] URLByAppendingPathComponent:dataUUID];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtURL:folderURL withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *infoURL = [folderURL URLByAppendingPathComponent:@"LCContainerInfo.plist"];
+    if (![fm fileExistsAtPath:infoURL.path]) {
+        NSString *name = dataUUID;
+        for (NSDictionary *container in containers) {
+            if ([container[@"folderName"] isEqualToString:dataUUID] &&
+                [container[@"name"] isKindOfClass:NSString.class]) {
+                name = container[@"name"];
+            }
+        }
+        NSDictionary *info = @{
+            @"appIdentifier": entry.bundleId ?: @"",
+            @"name": name,
+            @"keychainGroupId": @(arc4random_uniform(128)),
+            @"isolateAppGroup": @NO,
+            @"spoofIdentifierForVendor": @NO,
+        };
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:info
+            format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        [data writeToURL:infoURL atomically:YES];
+    }
+    return dataUUID;
+}
+- (id)appInfoForEntry:(LGEntry *)entry {
+    Class appInfoClass = NSClassFromString(@"LCAppInfo");
+    SEL initSelector = NSSelectorFromString(@"initWithBundlePath:");
+    if (!appInfoClass || ![appInfoClass instancesRespondToSelector:initSelector]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)([appInfoClass alloc], initSelector, entry.url.path);
+}
+- (BOOL)shouldLaunchInMultitaskForEntry:(LGEntry *)entry {
+    id appInfo = [self appInfoForEntry:entry];
+    SEL classicSelector = NSSelectorFromString(@"defaultClassicMode");
+    SEL specifiedSelector = NSSelectorFromString(@"multitaskSpecified");
+    if (!appInfo || ![appInfo respondsToSelector:classicSelector] ||
+        ![appInfo respondsToSelector:specifiedSelector]) return NO;
+    NSUInteger classicMode = ((NSUInteger (*)(id, SEL))objc_msgSend)(appInfo, classicSelector);
+    NSInteger specified = ((NSInteger (*)(id, SEL))objc_msgSend)(appInfo, specifiedSelector);
+    BOOL global = [NSUserDefaults.standardUserDefaults boolForKey:@"LCLaunchInMultitaskMode"];
+    return classicMode == 0 && (specified == 2 || (specified == 0 && global));
+}
+- (NSString *)versionForEntry:(LGEntry *)entry {
+    NSDictionary *info = LGPlist([entry.url URLByAppendingPathComponent:@"Info.plist"]);
+    NSString *shortVersion = info[@"CFBundleShortVersionString"];
+    NSString *build = info[@"CFBundleVersion"];
+    if ([shortVersion isKindOfClass:NSString.class] && shortVersion.length) {
+        if ([build isKindOfClass:NSString.class] && build.length &&
+            ![build isEqualToString:shortVersion]) {
+            return [NSString stringWithFormat:@"%@ (%@)", shortVersion, build];
+        }
+        return shortVersion;
+    }
+    return [build isKindOfClass:NSString.class] ? build : @"未知";
+}
+- (void)presentSheet:(UIAlertController *)sheet {
+    if (sheet.popoverPresentationController &&
+        self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+        sheet.popoverPresentationController.sourceView = self.collection;
+        sheet.popoverPresentationController.sourceRect = self.collection.bounds;
+    }
+    [self presentAlert:sheet retries:3];
+}
+- (void)openDataFolderForEntry:(LGEntry *)entry {
+    NSArray<NSDictionary *> *containers = [self containerDictsForEntry:entry];
+    if (containers.count > 1) {
+        NSDictionary *meta = LGPlist([entry.url URLByAppendingPathComponent:@"LCAppInfo.plist"]);
+        NSString *defaultUUID = meta[@"LCDataUUID"];
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"打开数据文件夹"
+            message:@"这个应用有多个数据文件夹" preferredStyle:UIAlertControllerStyleActionSheet];
+        __weak typeof(self) weakSelf = self;
+        for (NSDictionary *container in containers) {
+            NSString *folderName = container[@"folderName"];
+            NSString *name = [container[@"name"] isKindOfClass:NSString.class]
+                ? container[@"name"] : folderName;
+            if ([folderName isEqualToString:defaultUUID]) name = [@"✓ " stringByAppendingString:name];
+            [sheet addAction:[UIAlertAction actionWithTitle:name
+                style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [weakSelf openDataFolderUUID:folderName entry:entry];
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentSheet:sheet];
+        return;
+    }
+    NSString *dataUUID = [self ensureContainerForEntry:entry];
+    if (!dataUUID) {
+        [self showAlertTitle:@"打开失败" message:@"无法创建数据文件夹。"];
+        return;
+    }
+    [self openDataFolderUUID:dataUUID entry:entry];
+}
+- (void)openDataFolderUUID:(NSString *)dataUUID entry:(LGEntry *)entry {
+    NSURL *folderURL = [[self dataRootForEntry:entry] URLByAppendingPathComponent:dataUUID];
+    [NSFileManager.defaultManager createDirectoryAtURL:folderURL
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *url = [NSURL URLWithString:
+        [NSString stringWithFormat:@"shareddocuments://%@/%@",
+            [self dataRootForEntry:entry].path, dataUUID]];
+    __weak typeof(self) weakSelf = self;
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
+        if (!success) {
+            [weakSelf showAlertTitle:@"打开失败"
+                message:@"系统没有接受打开数据文件夹的请求，请改用原生列表。"];
+        }
+    }];
+}
+- (void)showAddToHomeScreenForEntry:(LGEntry *)entry {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"添加到主屏幕"
+        message:entry.name preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"复制启动链接"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf copyLaunchURLForEntry:entry];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"保存应用图标"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+            [weakSelf promptIconStyleForEntry:entry createClip:NO];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"创建 App Clip"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+            [weakSelf promptIconStyleForEntry:entry createClip:YES];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentSheet:sheet];
+}
+- (void)copyLaunchURLForEntry:(LGEntry *)entry {
+    NSString *dataUUID = [self ensureContainerForEntry:entry];
+    NSString *scheme = LGGet(NSClassFromString(@"LCUtils"), @"appUrlScheme");
+    if (![scheme isKindOfClass:NSString.class] || !scheme.length) scheme = @"livecontainer";
+    NSURLComponents *components = [NSURLComponents new];
+    components.scheme = scheme;
+    components.host = @"livecontainer-launch";
+    NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray arrayWithObject:
+        [NSURLQueryItem queryItemWithName:@"bundle-name" value:entry.folder]];
+    if (dataUUID) {
+        [items addObject:[NSURLQueryItem queryItemWithName:@"container-folder-name" value:dataUUID]];
+    }
+    components.queryItems = items;
+    UIPasteboard.generalPasteboard.string = components.URL.absoluteString;
+    [self showAlertTitle:@"已复制启动链接" message:components.URL.absoluteString];
+}
+// GeneratedIconStyle: Original -1, Light 0, Dark 1 (LCUtils.h). Native only
+// asks on iOS 18+, older systems always get Light.
+- (void)promptIconStyleForEntry:(LGEntry *)entry createClip:(BOOL)createClip {
+    if (@available(iOS 18.0, *)) {
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择图标样式"
+            message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        __weak typeof(self) weakSelf = self;
+        NSArray<NSArray *> *styles = @[@[@"浅色", @0], @[@"深色", @1], @[@"原始", @(-1)]];
+        for (NSArray *style in styles) {
+            NSInteger value = [style[1] integerValue];
+            [sheet addAction:[UIAlertAction actionWithTitle:style[0]
+                style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                    if (createClip) [weakSelf createAppClipForEntry:entry style:value];
+                    else [weakSelf saveIconForEntry:entry style:value];
+                });
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentSheet:sheet];
+    } else if (createClip) {
+        [self createAppClipForEntry:entry style:0];
+    } else {
+        [self saveIconForEntry:entry style:0];
+    }
+}
+- (void)saveIconForEntry:(LGEntry *)entry style:(NSInteger)style {
+    id appInfo = [self appInfoForEntry:entry];
+    SEL selector = NSSelectorFromString(@"generateLiveContainerWrappedIconWithStyle:");
+    UIImage *image = nil;
+    if (appInfo && [appInfo respondsToSelector:selector]) {
+        image = ((id (*)(id, SEL, NSInteger))objc_msgSend)(appInfo, selector, style);
+    }
+    NSData *png = [image isKindOfClass:UIImage.class] ? UIImagePNGRepresentation(image) : nil;
+    if (!png) {
+        [self showAlertTitle:@"保存失败" message:@"无法生成应用图标，请改用原生列表。"];
+        return;
+    }
+    NSString *safeName = [entry.name stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    NSURL *fileURL = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+        stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ Icon.png", safeName]]];
+    if (![png writeToURL:fileURL atomically:YES]) {
+        [self showAlertTitle:@"保存失败" message:@"无法写入图标文件。"];
+        return;
+    }
+    UIActivityViewController *share = [[UIActivityViewController alloc]
+        initWithActivityItems:@[fileURL] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self.returnButton;
+    share.popoverPresentationController.sourceRect = self.returnButton.bounds;
+    [self presentViewController:share animated:YES completion:nil];
+}
+- (void)createAppClipForEntry:(LGEntry *)entry style:(NSInteger)style {
+    NSString *dataUUID = [self ensureContainerForEntry:entry];
+    id appInfo = [self appInfoForEntry:entry];
+    SEL selector = NSSelectorFromString(@"generateWebClipConfigWithContainerId:style:");
+    NSDictionary *profile = nil;
+    if (appInfo && [appInfo respondsToSelector:selector]) {
+        profile = ((id (*)(id, SEL, id, NSInteger))objc_msgSend)(appInfo, selector, dataUUID, style);
+    }
+    NSData *data = [profile isKindOfClass:NSDictionary.class]
+        ? [NSPropertyListSerialization dataWithPropertyList:profile
+            format:NSPropertyListXMLFormat_v1_0 options:0 error:nil] : nil;
+    if (!data) {
+        [self showAlertTitle:@"创建失败" message:@"无法生成 App Clip 描述文件，请改用原生列表。"];
+        return;
+    }
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+        @"data:application/x-apple-aspen-config;base64,%@",
+        [data base64EncodedStringWithOptions:0]]];
+    Class safariClass = NSClassFromString(@"SFSafariViewController");
+    SEL initSelector = NSSelectorFromString(@"initWithURL:");
+    if (safariClass && [safariClass instancesRespondToSelector:initSelector]) {
+        UIViewController *safari = ((id (*)(id, SEL, id))objc_msgSend)(
+            [safariClass alloc], initSelector, url);
+        [self presentViewController:safari animated:YES completion:nil];
+    } else {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }
+}
+
 - (void)showActionsForEntry:(LGEntry *)entry cell:(UICollectionViewCell *)cell {
+    // Native context-menu options (version, data folder, multitask toggle,
+    // add to home screen, settings, uninstall) next to the grid's own
+    // category/hide actions, so managing an app no longer means switching
+    // back to the native list first. Settings is the one exception: the
+    // native settings page is an internal SwiftUI view with no ObjC entry
+    // point, so that action switches to the native list instead of faking
+    // a partial copy.
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:entry.name
-        message:[NSString stringWithFormat:@"分类：%@", entry.category ?: @"未分类"]
+        message:[NSString stringWithFormat:@"版本 %@ · 分类：%@",
+            [self versionForEntry:entry], entry.category ?: @"未分类"]
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     [sheet addAction:[UIAlertAction actionWithTitle:@"设置分类…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [weakSelf showCategoryPickerForEntry:entry];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"打开数据文件夹" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf openDataFolderForEntry:entry];
+        });
+    }]];
+    BOOL shouldMultitask = [self shouldLaunchInMultitaskForEntry:entry];
+    [sheet addAction:[UIAlertAction
+        actionWithTitle:shouldMultitask ? @"运行" : @"多任务"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf launchEntry:entry forceMultitask:@(!shouldMultitask)];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"添加到主屏幕…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf showAddToHomeScreenForEntry:entry];
+        });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"设置（原生）…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf showNative];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf showAlertTitle:@"已切回原生界面"
+                message:[NSString stringWithFormat:
+                    @"长按「%@」点「设置」即可。点右下角蓝色按钮回到网格。", entry.name]];
         });
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"隐藏" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
@@ -1882,7 +2217,7 @@ LGLog([NSString stringWithFormat:
         return;
     }
     if (containers.count) {
-        NSURL *dataRoot = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject URLByAppendingPathComponent:@"Data/Application"];
+        NSURL *dataRoot = [self dataRootForEntry:entry];
         for (NSString *folder in containers) {
             [[NSFileManager defaultManager] removeItemAtURL:[dataRoot URLByAppendingPathComponent:folder] error:nil];
         }
