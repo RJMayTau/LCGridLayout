@@ -1089,7 +1089,11 @@ static void LGSetNativeChromeHidden(UIView *view, UIView *skip, BOOL hidden) {
     // Fixed header position: right below the host toolbar row. Measuring the
     // navigation bar instead gave a huge blank when the native large title
     // was expanded (its bottom includes the title area we now hide).
-    CGFloat top = safe.top + 52;
+    // NB: self.view.safeAreaInsets.top includes the native large-title area
+    // (~190pt), which is exactly the blank we are removing. The window's
+    // safe area is just the status bar; the toolbar row sits below it.
+    CGFloat statusTop = self.view.window ? self.view.window.safeAreaInsets.top : 47;
+    CGFloat top = statusTop + 52;
     self.lastTopInset = [self lgTopInset];
     self.lastSafeInsets = safe;
     self.hadNativeTopSearch = NO;
