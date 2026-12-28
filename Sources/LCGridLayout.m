@@ -1086,8 +1086,10 @@ static void LGSetNativeChromeHidden(UIView *view, UIView *skip, BOOL hidden) {
     // so no native title, search field, or scrolled icons bleed through
     // regardless of the native large-title state.
     self.search.hidden = NO;
-    CGFloat top = [self lgTopInset] + 2;
-    if ([NSUserDefaults.standardUserDefaults boolForKey:LGCompactTop]) top = MAX(safe.top + 52, top - 44);
+    // Fixed header position: right below the host toolbar row. Measuring the
+    // navigation bar instead gave a huge blank when the native large title
+    // was expanded (its bottom includes the title area we now hide).
+    CGFloat top = safe.top + 52;
     self.lastTopInset = [self lgTopInset];
     self.lastSafeInsets = safe;
     self.hadNativeTopSearch = NO;
