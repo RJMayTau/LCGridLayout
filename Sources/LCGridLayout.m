@@ -760,6 +760,26 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     for (UIView *sub in view.subviews) LGCollectSearchFields(sub, skip, result);
 }
 
+
+// While the grid is active the native chrome must not show through: the
+// "App" title sits in the navigation bar (above our overlay, so the panel
+// cannot cover it) and the native search field would stack over ours.
+// Hide both in grid mode, restore in native mode. Re-applied every tick
+// because SwiftUI may rebuild them.
+static void LGSetNativeChromeHidden(UIView *view, UIView *skip, BOOL hidden) {
+    if (!view || view == skip) return;
+    if (LGIsSearchField(view)) { view.hidden = hidden; return; }
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        CGRect inWindow = [view convertRect:view.bounds toView:nil];
+        if (inWindow.origin.y < 160 && [label.text isEqualToString:@"App"]) {
+            view.hidden = hidden;
+            return;
+        }
+    }
+    for (UIView *sub in view.subviews) LGSetNativeChromeHidden(sub, skip, hidden);
+}
+
 @interface LGPassView : UIView
 @end
 @implementation LGPassView
@@ -1030,6 +1050,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
 // bounds, so viewDidLayoutSubviews never fires and the header keeps its old
 // offset (the big blank above the toolbar). Re-layout when that geometry moves.
 - (void)lgSyncLayout {
+    if (self.view.window) LGSetNativeChromeHidden(self.view.window.rootViewController.view, self.view, !self.nativeMode);
     CGFloat top = [self lgTopInset];
     UIEdgeInsets safe = self.view.safeAreaInsets;
     BOOL hasNativeSearch = !CGRectIsEmpty([self lgTopNativeSearchFrame]);
@@ -1059,24 +1080,19 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     // translucent tab bar); interactive content stays inside the safe area.
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-    CGRect nativeSearch = [self lgTopNativeSearchFrame];
-    BOOL hasNativeTopSearch = !CGRectIsEmpty(nativeSearch);
-    self.search.hidden = hasNativeTopSearch;
+    // Deterministic header: always our own search bar right below the host
+    // toolbar row. The native title/search are hidden (see
+    // LGSetNativeChromeHidden) and the opaque panel covers the full height,
+    // so no native title, search field, or scrolled icons bleed through
+    // regardless of the native large-title state.
+    self.search.hidden = NO;
     CGFloat top = [self lgTopInset] + 2;
-    // Compact mode removes the phantom large-title inset, but only when there is
-    // no native search field to sit below.
-    if (!hasNativeTopSearch && [NSUserDefaults.standardUserDefaults boolForKey:LGCompactTop]) top = MAX(0, top - 44);
-    if (hasNativeTopSearch) top = MAX(top, CGRectGetMaxY(nativeSearch) + 4);
+    if ([NSUserDefaults.standardUserDefaults boolForKey:LGCompactTop]) top = MAX(safe.top + 52, top - 44);
     self.lastTopInset = [self lgTopInset];
     self.lastSafeInsets = safe;
-    self.hadNativeTopSearch = hasNativeTopSearch;
-    CGFloat categoryY = top + (hasNativeTopSearch ? 0 : 48);
-    // Start the opaque panel below the native header instead of covering it:
-    // with a native search field the large-title area sits between the
-    // toolbar and that field, and covering it left a blank strip after
-    // switching native -> grid. Above the panel the native title/search
-    // show through; below it everything is ours.
-    CGFloat panelTop = hasNativeTopSearch ? categoryY : top;
+    self.hadNativeTopSearch = NO;
+    CGFloat categoryY = top + 48;
+    CGFloat panelTop = 0;
     self.panel.frame = CGRectMake(0, panelTop, w, MAX(0, h-panelTop));
     self.backgroundView.frame = self.panel.bounds;
     self.dimView.frame = self.panel.bounds;
@@ -1102,6 +1118,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
 }
 - (void)applyMode {
     self.panel.hidden = self.nativeMode;
+    if (self.view.window) LGSetNativeChromeHidden(self.view.window.rootViewController.view, self.view, !self.nativeMode);
 
     UIImage *icon = [UIImage systemImageNamed:
         self.nativeMode ? @"square.grid.3x3.fill" : @"list.bullet"];
