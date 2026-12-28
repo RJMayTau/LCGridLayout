@@ -1065,23 +1065,31 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     self.lastTopInset = [self lgTopInset];
     self.lastSafeInsets = safe;
     self.hadNativeTopSearch = hasNativeTopSearch;
-    self.panel.frame = self.view.bounds;
+    CGFloat categoryY = top + (hasNativeTopSearch ? 0 : 48);
+    // Start the opaque panel below the native header instead of covering it:
+    // with a native search field the large-title area sits between the
+    // toolbar and that field, and covering it left a blank strip after
+    // switching native -> grid. Above the panel the native title/search
+    // show through; below it everything is ours.
+    CGFloat panelTop = hasNativeTopSearch ? categoryY : top;
+    self.panel.frame = CGRectMake(0, panelTop, w, MAX(0, h-panelTop));
     self.backgroundView.frame = self.panel.bounds;
     self.dimView.frame = self.panel.bounds;
-    self.search.frame = CGRectMake(4, top, MAX(0,w-8), 48);
-    CGFloat categoryY = top + (hasNativeTopSearch ? 0 : 48);
+    self.search.frame = CGRectMake(4, top-panelTop, MAX(0,w-8), 48);
     CGFloat manageWidth = 62;
-    self.categoryBar.frame = CGRectMake(0, categoryY, MAX(0, w-manageWidth-8), 44);
-    self.categoryManageButton.frame = CGRectMake(MAX(0, w-manageWidth-12), categoryY+6, manageWidth, 32);
+    self.categoryBar.frame = CGRectMake(0, categoryY-panelTop, MAX(0, w-manageWidth-8), 44);
+    self.categoryManageButton.frame = CGRectMake(MAX(0, w-manageWidth-12), categoryY-panelTop+6, manageWidth, 32);
     if (fabs(self.categoryBar.bounds.size.width - self.lastCategoryBarWidth) > 0.5) {
         self.lastCategoryBarWidth = self.categoryBar.bounds.size.width;
         [self reloadCategoryBar];  // first real layout / rotation: keep the selected chip visible
     }
     CGFloat footerHeight = MAX(24, self.footer.font.lineHeight + 2);
     CGFloat footerGap = 14;
-    self.footer.frame = CGRectMake(0, MAX(0, h-safe.bottom-footerHeight-footerGap), w, footerHeight);
+    CGFloat footerY = MAX(0, h-panelTop-safe.bottom-footerHeight-footerGap);
+    self.footer.frame = CGRectMake(0, footerY, w, footerHeight);
     CGFloat headerHeight = (categoryY - top) + 48;
-    CGRect frame = CGRectMake(0, top+headerHeight, w, MAX(0, h-top-headerHeight-safe.bottom-footerHeight-footerGap-2));
+    CGFloat collectionY = top+headerHeight-panelTop;
+    CGRect frame = CGRectMake(0, collectionY, w, MAX(0, footerY-collectionY-2));
     BOOL resized = !CGSizeEqualToSize(self.collection.bounds.size, frame.size);
     self.collection.frame = frame;
     self.returnButton.frame = CGRectMake(MAX(8,w-safe.right-68), MAX(8,h-safe.bottom-68), 56, 56);
