@@ -1019,6 +1019,11 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
             [stack addObjectsFromArray:view.subviews];
         }
     }
+    // Floor: the host toolbar row (floating pills) is ~44pt tall below the
+    // status bar even when the large title is collapsed and no navigation
+    // bar is measurable (scrolling the native list collapses it; switching
+    // back then put our search bar under the pills). Never start above it.
+    result = MAX(result, self.view.safeAreaInsets.top + 50);
     return MAX(0, result);
 }
 // Navigation bar large-title collapse changes geometry without changing our

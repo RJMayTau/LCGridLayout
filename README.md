@@ -1,4 +1,4 @@
-LCGridLayout v24.8.3-jia（Jia 版，基于 YikeShu19 v24.1）
+LCGridLayout v24.8.4-jia（Jia 版，基于 YikeShu19 v24.1）
 
 基于 Kan9e/LCGridLayout 原版 v24、YikeShu19 v24.1 修改的 LiveContainer 宿主侧 UI 插件。v24.2-jia 在网格设置里增加排序模式菜单，v24.3-jia 修正添加时间的取值，v24.4-jia 增加名称 Z 到 A 与最近使用两档，v24.5-jia 增加应用分类（顶部筛选条、批量归类、分类管理），其余功能保持 v24.1 不变。
 
@@ -47,7 +47,7 @@ v24.1 修复内容
 
 安装（摘要）
 
-1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.8.3-jia.dylib
+1. LiveContainer → Tweaks → 全局根目录 → Import Tweak，导入 LCGridLayout_v24.8.4-jia.dylib
 2. 点击 Tweaks 页的签名按钮，使用当前证书重签
 3. Settings 底部连续点击版本号 5 次 → Developer Settings → 打开 Load Tweaks to LiveContainer Itself
 4. 完全退出 LiveContainer，重新打开
@@ -135,6 +135,7 @@ Host gate passed: LiveContainer 3.8.11 (>= 3.8.0); LCGridLayout_v10.dylib loaded
 
 变更记录
 
+* v24.8.4-jia：原生界面滑动折叠大标题后切回网格，搜索栏不再钻到工具栏下面（顶部留白加了下限）。
 * v24.8.3-jia：面板底色改为与原生一致的 systemBackground，消除上下两截色差。
 * v24.8.2-jia：切原生再切回网格时上方不再空白（面板改为从原生标题/搜索区下方开始，不再盖住大标题区）。
 * v24.8.1-jia：修复 LinkPass888 fork 上搜索栏与顶部工具栏重叠（宿主不在 UINavigationController 里、安全区只有状态栏，改为在窗口里找可见导航栏并坐在其下方）。
