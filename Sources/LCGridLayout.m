@@ -871,7 +871,7 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
     self.entries = @[];
     self.filtered = @[];
     self.panel = [UIView new];
-    self.panel.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.panel.backgroundColor = UIColor.systemBackgroundColor;
     self.panel.accessibilityViewIsModal = YES;
     [self.view addSubview:self.panel];
     // Background layers sit at the bottom of the panel so the whole page (including
@@ -1676,7 +1676,7 @@ LGLog([NSString stringWithFormat:
     self.backgroundView.image = image;
     self.backgroundView.hidden = image == nil;
     self.dimView.hidden = image == nil;
-    self.panel.backgroundColor = image ? UIColor.clearColor : UIColor.systemGroupedBackgroundColor;
+    self.panel.backgroundColor = image ? UIColor.clearColor : UIColor.systemBackgroundColor;
 }
 - (void)chooseBackground {
     [self chooseBackgroundRetrying:2];
