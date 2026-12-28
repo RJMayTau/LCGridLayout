@@ -989,13 +989,37 @@ static void LGCollectSearchFields(UIView *view, UIView *skip, NSMutableArray<NSV
 }
 - (CGFloat)lgTopInset {
     // Sit right below the navigation bar instead of trusting safeAreaInsets, which
-    // can include the large-title area and leaves a visible gap.
+    // can include the large-title area and leaves a visible gap. The SwiftUI
+    // host may not sit inside a UINavigationController at all (LinkPass888
+    // fork): navigationController is nil and safeAreaInsets.top is only the
+    // status bar, which put our search bar under the floating toolbar pills.
+    // So also look for a visible UINavigationBar anywhere in the window and
+    // sit below the lowest one in the top area.
+    CGFloat result = self.view.safeAreaInsets.top;
     UINavigationController *nav = self.navigationController;
     if (nav && !nav.navigationBarHidden && nav.navigationBar) {
         CGRect bar = [nav.navigationBar convertRect:nav.navigationBar.bounds toView:self.view];
-        return MAX(0, CGRectGetMaxY(bar));
+        result = MAX(result, CGRectGetMaxY(bar));
     }
-    return self.view.safeAreaInsets.top;
+    UIWindow *window = self.view.window;
+    if (window) {
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+        while (stack.count) {
+            UIView *view = stack.lastObject;
+            [stack removeLastObject];
+            if (view == self.view || view.hidden || view.alpha < 0.01) continue;
+            if ([view isKindOfClass:UINavigationBar.class]) {
+                CGRect bar = [view convertRect:view.bounds toView:self.view];
+                CGFloat topInWindow = [self.view convertRect:bar toView:nil].origin.y;
+                if (topInWindow < 220 && bar.size.height > 0) {
+                    result = MAX(result, CGRectGetMaxY(bar));
+                }
+                continue;
+            }
+            [stack addObjectsFromArray:view.subviews];
+        }
+    }
+    return MAX(0, result);
 }
 // Navigation bar large-title collapse changes geometry without changing our
 // bounds, so viewDidLayoutSubviews never fires and the header keeps its old
